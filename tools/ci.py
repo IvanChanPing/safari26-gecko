@@ -211,7 +211,13 @@ def identity():
             "abi": "arm64-v8a", "root": str(ROOT),
             "mozconfig_sha256": digest(WORK / "mozconfig"),
             "driver_sha256": digest(Path(__file__)),
-            "workflow_sha256": digest(WORK / ".github/workflows/geckoview.yml")}
+            "workflow_sha256": digest(WORK / ".github/workflows/geckoview.yml"),
+            "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest()}
+
+
+def patch_files():
+    """Safari26 engine patches (gecko-patches/*.patch, applied in name order after the clean-source check)."""
+    return sorted((WORK / "gecko-patches").glob("*.patch"))
 
 
 def verify_manifest(folder, expected=None):
@@ -314,7 +320,12 @@ def verify_source():
     tree and external mozconfig digest; fail on source diff. Verification:
     authoritative Lando/Git metadata read; runner commands assert live state.
     """
-    checked("source-identity", ["git", "-C", str(ROOT / "src"), "diff", "--exit-code", "HEAD"], 60)
+    # Clean tree before patching; afterwards the tree must differ from HEAD by exactly the recorded patch diff.
+    diff = subprocess.check_output(["git", "-C", str(ROOT / "src"), "diff", "HEAD"])
+    marker = ROOT / "patched-diff.sha256"
+    expected = marker.read_text().strip() if marker.exists() else hashlib.sha256(b"").hexdigest()
+    if hashlib.sha256(diff).hexdigest() != expected:
+        raise ValueError("Source tree differs from the pinned commit plus the recorded patches")
     head = subprocess.check_output(["git", "-C", str(ROOT / "src"), "rev-parse", "HEAD"], text=True).strip()
     tree = subprocess.check_output(["git", "-C", str(ROOT / "src"), "rev-parse", "HEAD^{tree}"], text=True).strip()
     if (head, tree) != (GIT, TREE) or digest(ROOT / "mozconfig") != digest(WORK / "mozconfig"):
@@ -325,13 +336,11 @@ def prepare():
     """Purpose: short full feasibility gate before native compilation.
     Invocation: preflight job only. Contract: verify official hg/Git mapping,
     shallow-fetch exact commit, bootstrap non-artifact Android, configure and
-    discover only the declared GeckoView publication. No patch application.
+    apply the Safari26 engine patches (gecko-patches/). The publication task is
+    not listed here: `mach gradle` needs obj/buildid.h from a full build (run
+    48593177422), so the publish phase itself reports a missing task.
     Verification: remote checkpoint publication gates every compile job.
     """
-    patch_dir = WORK / "patches"
-    patch_dir.mkdir(exist_ok=True)
-    if any(patch_dir.iterdir()):
-        raise RuntimeError("Baseline attempt requires an empty patches directory")
     with urllib.request.urlopen(f"https://lando.services.mozilla.com/api/hg2git/firefox/{HG}", timeout=60) as response:
         mapping = json.load(response)
     if mapping != {"git_hash": GIT, "hg_hash": HG}:
@@ -343,11 +352,11 @@ def prepare():
     environment()
     bootstrap()
     verify_source()
+    for patch in patch_files():
+        checked("patch-" + patch.stem, ["git", "-C", str(ROOT / "src"), "apply", "-p1", str(patch)], 60)
+    (ROOT / "patched-diff.sha256").write_text(hashlib.sha256(subprocess.check_output(["git", "-C", str(ROOT / "src"), "diff", "HEAD"])).hexdigest())
+    verify_source()
     checked("configure", ["./mach", "configure"], 1200, ROOT / "src")
-    checked("gradle-tasks", ["./mach", "gradle", ":geckoview:tasks", "--all"], 1200, ROOT / "src")
-    task_text = "".join(p.read_text(errors="replace") for p in REPORT.glob("gradle-tasks.*.log"))
-    if PUBLICATION.split(":")[1] not in task_text:
-        raise RuntimeError("Pinned GeckoView Maven publication task is absent")
     free = shutil.disk_usage(ROOT).free
     apparent = size(ROOT)
     if free < max(30 * GIB, apparent + 12 * GIB):

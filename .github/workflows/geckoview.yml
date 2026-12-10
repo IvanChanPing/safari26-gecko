@@ -1,6 +1,7 @@
 # Purpose: one manually dispatched baseline attempt, modeled on portablelinux's
 # prep/build_part needs chain. Invocation: Actions > GeckoView baseline > Run.
-# Contract: standard public runner only; no push trigger, patches, matrix, paid
+# Contract: standard public runner only; no push trigger, matrix, paid (Safari26 engine patches from
+# gecko-patches/ are applied after the clean-source check, digests in checkpoint identity)
 # capacity or automatic dispatch. Twelve slots = at most 54 hours build-window
 # time, well below 35 days. Failed handoffs stop; later completed slots skip.
 # Verification: local YAML/chain tests; no remote run dispatched by Codex.

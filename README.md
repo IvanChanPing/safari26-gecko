@@ -82,7 +82,7 @@ for official quotes, sources and this boundary.
 track empty directories, so create it after checkout; preflight does so).
 Preflight rejects every file in it. Future attempts can add ordered numbered
 patches after a separate review, with patch digests included in checkpoint
-identity. This workflow does not apply patches.
+identity. Since 2026-12-10 the workflow applies `gecko-patches/*.patch` (in name order) right after the clean-source check; their digest is part of the checkpoint identity. 0001: Strongest's spoofed screen size includes the dynamic toolbar, so screen.height is never smaller than innerHeight.
 
 ## Local checks
 

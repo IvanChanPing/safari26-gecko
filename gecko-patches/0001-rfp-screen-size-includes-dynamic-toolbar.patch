@@ -1,0 +1,18 @@
+--- a/layout/base/nsPresContext.cpp	2026-12-10 18:25:31.165330025 +0000
++++ b/layout/base/nsPresContext.cpp	2026-12-10 18:25:31.182329919 +0000
+@@ -1453,7 +1453,14 @@
+     return;
+   }
+ 
+-  CSSSize size = CSSPixel::FromAppUnits(GetVisibleArea().Size());
++  // Safari26: report the whole window. With a dynamic toolbar the visible area excludes the toolbar's maximum height,
++  // but window.innerHeight adds it back while the toolbar is collapsed (nsGlobalWindowOuter::GetInnerSize), so the
++  // spoofed screen came out smaller than the window. Visible area + max toolbar height is constant and >= innerHeight.
++  nsSize area = GetVisibleArea().Size();
++  if (HasDynamicToolbar()) {
++    area.height += GetDynamicToolbarMaxHeightInAppUnits();
++  }
++  CSSSize size = CSSPixel::FromAppUnits(area);
+ 
+   switch (StaticPrefs::dom_innerSize_rounding()) {
+     case 1:
