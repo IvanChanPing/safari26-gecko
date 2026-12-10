@@ -1,0 +1,92 @@
+# Safari26 GeckoView baseline
+
+Builds **unchanged** Mozilla GeckoView 162.0 source for **arm64-v8a only** on the
+free standard `ubuntu-24.04` runner in a **public** repository. It does not build
+Safari26, Fenix, Focus or an x86 engine. This measures a resource-constrained
+native build; its configuration is not Mozilla's official release configuration.
+
+Source: hg `9fa68de01c402c443a7c85fd9b4d5f6ca3405a07`, mapped by Mozilla Lando to
+Git `28eab01ab96ba4885f9f693a946bf027b7d15658` in `mozilla-firefox/firefox`.
+The mapping and exact checkout are checked before compilation.
+
+## Dispatch
+
+The publishing owner creates a **public** repository, adds these files to its
+default branch and opens **Actions → GeckoView baseline → Run workflow**.
+There is **only `workflow_dispatch`**; pushes never start a build. No secrets,
+paid runner or organization are required. Repository Actions policies must allow
+the official checkout/upload/download actions. Do not start a second attempt.
+
+Preflight requires 12 GiB total and 8 GiB available RAM, cleans unused runner
+tools, prints `df` before/after, bootstraps the
+pinned native Android build, configures arm64, checks toolchains and discovers
+the GeckoView Maven publication task. It uploads its first checkpoint before
+any long compilation. Twelve sequential jobs then continue the same tree.
+Each compile job stops work at 270 minutes **from setup start**, reserving up to 85
+minutes for packing and transfer; GitHub's 360-minute limit is the outer bound.
+The workflow fails if its final slot still needs compilation.
+
+## Outputs and recovery
+
+`geckoview-arm64-a<attempt>` contains the **whole Maven repository**, SHA256SUMS,
+source/configuration provenance and the AAR. Use its POM/module metadata when
+substituting it into Safari26; do not install the AAR as a bare file dependency.
+This baseline does not provide the later Safari fingerprinting patches.
+
+Checkpoints retain source (including shallow Git metadata), objdir, Mozilla
+toolchains, Cargo/Rust state and Gradle caches at identical absolute paths.
+They are tar/zstd archives split into 1 GiB files, grouped into at most four
+8 GiB artifacts. Each producer also uploads hashes and a manifest. All parts
+are checked before extraction. `actions/cache` is deliberately unused: its
+default 10 GB allowance and eviction cannot preserve this tree reliably.
+Checkpoints are immutable and kept **30 days**; output/metrics **90 days**,
+subject to repository policy. There is no automatic checkpoint deletion.
+
+Use **Re-run failed jobs**, not Re-run all jobs: the producer attempt is carried
+explicitly in job outputs. The consumer restores that exact checkpoint.
+If the final build slot exhausted its budget, all twelve slots were used; its
+checkpoint remains available for an explicitly reviewed extension of the chain.
+No missing/invalid snapshot silently falls back to a clean build.
+
+## Measurements and capacity boundaries
+
+Each job publishes JSON and bounded logs even on failure. JSON includes stage
+wall times, sampled host RAM/swap/cgroup peaks, minimum disk free, objdir/tree
+sizes, checkpoint part sizes and GitHub-reported upload sizes/digests. Sampling
+is every five seconds; these are sampled peaks, not a proof of instantaneous
+maxima. Compiler output is drained continuously into two rotating 8 MiB files;
+only a 32 KiB tail per command enters Actions logs. Job summaries are bounded.
+
+Cleanup capacity is **measured, not promised**. Preflight requires Mozilla's
+30 GB free baseline and additional full-tree snapshot headroom. During work a
+capacity guard stops if space approaches the current uncompressed tree size
+plus 3 GiB; this preserves room to checkpoint. Disk exhaustion cannot be solved
+by moving the same tree to another identical runner. Two compiler workers,
+disabled LTO/debug symbols and a 2 GiB Gradle heap reduce memory pressure; a
+single compiler/linker process can still exhaust 16 GB. Existing swap is
+measured; the workflow does not trade snapshot capacity for a large swap file.
+Runner loss, manual cancellation, service failures, slow transfer, disk growth,
+OOM and a single translation/link unit longer than the build window remain
+failure modes. A previously completed checkpoint survives a later job failure.
+
+GitHub documents free standard-runner use in public repositories, but its
+current billing pages also list shared artifact allowances. A successful tiny
+upload does not establish a large allowance. Preflight therefore uploads the
+**actual full prepared tree** before compilation; any storage-policy rejection
+stops there. No paid storage setting is changed. See the accompanying answer
+for official quotes, sources and this boundary.
+
+## Future patches
+
+`patches/` intentionally exists and is **empty** in this attempt (Git does not
+track empty directories, so create it after checkout; preflight does so).
+Preflight rejects every file in it. Future attempts can add ordered numbered
+patches after a separate review, with patch digests included in checkpoint
+identity. This workflow does not apply patches.
+
+## Local checks
+
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v` checks the
+checkpoint identity, hash rejection, source/configuration contract and chain.
+It does not invoke mach, Gradle, a compiler or GitHub. All actual builds happen
+only after the publishing owner dispatches the workflow.

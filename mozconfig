@@ -1,0 +1,13 @@
+# Purpose: unchanged upstream native arm64 engine, within a standard runner's RAM.
+# Invocation: MOZCONFIG is set by the build action; never source an automation mozconfig.
+# Contract: no artifact build, LTO, PGO, symbols, tests or Fenix/Focus selection.
+# Verification: mach configure and Gradle task discovery run in remote preflight.
+ac_add_options --enable-project=mobile/android
+ac_add_options --target=aarch64-linux-android
+ac_add_options --disable-debug
+ac_add_options --enable-optimize
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --disable-lto
+mk_add_options MOZ_OBJDIR=/home/runner/gv/obj
+mk_add_options MOZ_MAKE_FLAGS=-j2

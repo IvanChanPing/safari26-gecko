@@ -1,0 +1,178 @@
+"""Purpose: exercise recovery and deadline contracts without native builds.
+Invocation: unittest discovery. Contract: fixtures on the data volume only;
+no mach/Gradle/compiler/network/host cleanup. Verification: recorded test output.
+"""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("ci", PROJECT / "tools/ci.py")
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
+
+
+class CheckpointTests(unittest.TestCase):
+    def test_hash_identity_and_missing_part_rejection(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            part = root / "tree.tar.zst.000"
+            part.write_bytes(b"retained native output")
+            manifest = {"identity": {"pin": "exact"}, "parts": [
+                {"name": part.name, "bytes": part.stat().st_size, "sha256": ci.digest(part)}]}
+            ci.save(root / "manifest.json", manifest)
+            self.assertEqual(ci.verify_manifest(root, {"pin": "exact"}), manifest)
+            with self.assertRaises(ValueError):
+                ci.verify_manifest(root, {"pin": "other"})
+            part.write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                ci.verify_manifest(root, {"pin": "exact"})
+            part.unlink()
+            with self.assertRaises(FileNotFoundError):
+                ci.verify_manifest(root, {"pin": "exact"})
+
+    def test_native_tar_roundtrip_preserves_hidden_files_and_mtime(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            restored = root / "restored"
+            (source / ".state").mkdir(parents=True)
+            restored.mkdir()
+            obj = source / ".state/object.o"
+            obj.write_bytes(b"retained object fixture")
+            os.utime(obj, ns=(1234567890123456789, 1234567890123456789))
+            (source / "linked").symlink_to(".state/object.o")
+            subprocess.run(["bash", "-euo", "pipefail", "-c",
+                            'tar --format=pax -C "$1" -cf - . | zstd -T1 -3 -c | zstd -d -c | tar -xf - -C "$2"',
+                            "test", str(source), str(restored)], check=True, capture_output=True)
+            self.assertEqual(obj.read_bytes(), (restored / ".state/object.o").read_bytes())
+            self.assertEqual(obj.stat().st_mtime_ns, (restored / ".state/object.o").stat().st_mtime_ns)
+            self.assertTrue((restored / "linked").is_symlink())
+
+    def test_budget_stops_process_group_and_records_resumable_reason(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            with mock.patch.object(ci, "REPORT", root / "report"), mock.patch.object(ci, "ROOT", root):
+                rc, reason = ci.run("deadline", ["python3", "-c", "import signal; signal.pause()"], 0)
+                self.assertEqual(reason, "budget")
+                self.assertNotEqual(rc, 0)
+                saved = json.loads((root / "report/metrics.json").read_text())
+                self.assertEqual(saved["stages"][0]["stop_reason"], "budget")
+
+    def test_real_snapshot_restore_uses_exact_manifest(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            parent = Path(tmp)
+            root = parent / "gv"
+            (root / "obj/.incremental").mkdir(parents=True)
+            (root / "obj/.incremental/object.o").write_bytes(b"expensive fixture")
+            os.utime(root / "obj/.incremental/object.o", ns=(1234567890123456789, 1234567890123456789))
+            ident = {"pin": "exact"}
+            ci.save(root / "progress.json", {"identity": ident, "phase": 0, "status": "running"})
+            env = {"GV_ROOT": str(root), "RUNNER_TEMP": str(parent),
+                   "GV_STAGE": "1", "GITHUB_RUN_ATTEMPT": "2",
+                   "GV_PREVIOUS": "1", "GV_PRODUCER": "2"}
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "TEMP", parent), \
+                    mock.patch.object(ci, "REPORT", parent / "report"), \
+                    mock.patch.object(ci, "identity", return_value=ident), \
+                    mock.patch.object(ci, "output"), mock.patch.dict(os.environ, env):
+                ci.snapshot()
+                bundle = parent / "gv-checkpoint"
+                restore = parent / "gv-restore"
+                restore.mkdir()
+                for path in (bundle / "meta").iterdir():
+                    ci.shutil.copyfile(path, restore / path.name)
+                for path in (bundle / "g0").iterdir():
+                    ci.shutil.copyfile(path, restore / path.name)
+                root.rename(parent / "retained-original")
+                ci.restore()
+                obj = root / "obj/.incremental/object.o"
+                self.assertEqual(obj.read_bytes(), b"expensive fixture")
+                self.assertEqual(obj.stat().st_mtime_ns, 1234567890123456789)
+                self.assertFalse(restore.exists())
+                self.assertTrue((bundle / "g0/tree.tar.zst.000").exists())
+
+    def test_budget_preserves_phase_for_next_slot(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            ident = {"pin": "exact"}
+            ci.save(root / "progress.json", {"identity": ident, "phase": 0, "status": "running"})
+            ci.save(root / "job.json", {"start_epoch": ci.time.time()})
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "REPORT", root), \
+                    mock.patch.object(ci, "identity", return_value=ident), \
+                    mock.patch.object(ci, "environment"), mock.patch.object(ci, "bootstrap"), \
+                    mock.patch.object(ci, "verify_source"), mock.patch.object(ci, "output"), \
+                    mock.patch.object(ci, "run", return_value=(-2, "budget")):
+                ci.continue_build()
+            saved = json.loads((root / "progress.json").read_text())
+            self.assertEqual(saved["phase"], 0)
+            self.assertEqual(saved["status"], "running")
+
+    def test_maven_output_requires_arm64_and_preserves_metadata(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            repo = root / "obj/gradle/maven/org/mozilla/geckoview/test/1"
+            repo.mkdir(parents=True)
+            (repo / "test.pom").write_text("<project/>")
+            (repo / "test.module").write_text('{"formatVersion":"1.1"}')
+            (root / "mozconfig").write_text("fixture")
+            aar = repo / "test.aar"
+            with ci.zipfile.ZipFile(aar, "w") as archive:
+                archive.writestr("jni/arm64-v8a/libxul.so", b"fixture ELF")
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "identity", return_value={"pin": "exact"}):
+                ci.collect_output()
+                self.assertEqual((root / "output/maven/org/mozilla/geckoview/test/1/test.module").read_text(), '{"formatVersion":"1.1"}')
+                self.assertIn("test.aar", (root / "output/SHA256SUMS").read_text())
+                with ci.zipfile.ZipFile(aar, "a") as archive:
+                    archive.writestr("jni/x86_64/libxul.so", b"wrong ABI")
+                with self.assertRaises(ValueError):
+                    ci.collect_output()
+
+    def test_failure_does_not_advance_phase(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            ident = {"pin": "exact"}
+            ci.save(root / "progress.json", {"identity": ident, "phase": 0, "status": "running"})
+            ci.save(root / "job.json", {"start_epoch": ci.time.time()})
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "REPORT", root), \
+                    mock.patch.object(ci, "identity", return_value=ident), \
+                    mock.patch.object(ci, "environment"), mock.patch.object(ci, "bootstrap"), \
+                    mock.patch.object(ci, "verify_source"), mock.patch.object(ci, "output"), \
+                    mock.patch.object(ci, "run", return_value=(2, None)):
+                ci.continue_build()
+            saved = json.loads((root / "progress.json").read_text())
+            self.assertEqual(saved["phase"], 0)
+            self.assertEqual(saved["status"], "failed")
+
+    def test_workflow_chain_and_manual_trigger(self):
+        # BaseLoader preserves the GitHub key 'on' rather than YAML 1.1 bools.
+        doc = yaml.load((PROJECT / ".github/workflows/geckoview.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(doc["on"]), {"workflow_dispatch"})
+        self.assertEqual(len(doc["jobs"]), 13)
+        previous = "preflight"
+        for number in range(1, 13):
+            job = doc["jobs"][f"build{number:02d}"]
+            self.assertEqual(job["needs"], previous)
+            self.assertEqual(job["if"], f"needs.{previous}.outputs.status == 'running'")
+            self.assertLess(int(job["timeout-minutes"]), 360)
+            call = job["env"]
+            self.assertEqual(call["GV_PREVIOUS"], str(number - 1))
+            self.assertEqual(call["GV_PRODUCER"], "${{ needs." + previous + ".outputs.attempt }}")
+            previous = f"build{number:02d}"
+        steps = doc["jobs"]["preflight"]["steps"]
+        self.assertEqual(doc["jobs"]["build12"]["steps"], steps)
+        upload = [s for s in steps if s.get("uses") == "actions/upload-artifact@v4"]
+        self.assertEqual(len(upload), 7)
+        self.assertTrue(all("overwrite" not in s["with"] for s in upload))
+
+
+if __name__ == "__main__":
+    unittest.main()

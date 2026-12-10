@@ -1,0 +1,326 @@
+# Purpose: one manually dispatched baseline attempt, modeled on portablelinux's
+# prep/build_part needs chain. Invocation: Actions > GeckoView baseline > Run.
+# Contract: standard public runner only; no push trigger, patches, matrix, paid
+# capacity or automatic dispatch. Twelve slots = at most 54 hours build-window
+# time, well below 35 days. Failed handoffs stop; later completed slots skip.
+# Verification: local YAML/chain tests; no remote run dispatched by Codex.
+name: GeckoView baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: geckoview-baseline
+  cancel-in-progress: false
+env:
+  GV_ROOT: /home/runner/gv
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GV_STAGE: '0'
+    outputs: &stage-outputs
+      status: ${{ steps.result.outputs.status }}
+      attempt: ${{ steps.result.outputs.attempt }}
+    steps: &stage-steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record clock and measure disk cleanup
+        shell: bash
+        env:
+          GV_STAGE: ${{ env.GV_STAGE }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 tools/ci.py init
+      - name: Download exact producer checkpoint
+        if: env.GV_STAGE != '0'
+        timeout-minutes: 30
+        uses: actions/download-artifact@v4
+        with:
+          pattern: checkpoint-s${{ env.GV_PREVIOUS }}-a${{ env.GV_PRODUCER }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/gv-restore
+      - name: Validate and restore the complete tree
+        if: env.GV_STAGE != '0'
+        timeout-minutes: 35
+        shell: bash
+        env:
+          GV_PREVIOUS: ${{ env.GV_PREVIOUS }}
+          GV_PRODUCER: ${{ env.GV_PRODUCER }}
+        run: python3 tools/ci.py restore
+      - name: Native source toolchain and configuration preflight
+        if: env.GV_STAGE == '0'
+        timeout-minutes: 90
+        shell: bash
+        run: python3 tools/ci.py prepare
+      - name: Continue native build with internal job deadline
+        if: env.GV_STAGE != '0'
+        id: compile
+        timeout-minutes: 275
+        shell: bash
+        run: python3 tools/ci.py continue
+      - name: Retain final Maven repository first
+        if: steps.compile.outputs.status == 'completed'
+        id: engine
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: geckoview-arm64-a${{ github.run_attempt }}
+          path: /home/runner/gv/output/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+      - name: Freeze and hash progress even after compiler failure
+        if: always()
+        id: snapshot
+        timeout-minutes: 22
+        shell: bash
+        env:
+          GV_STAGE: ${{ env.GV_STAGE }}
+        run: python3 tools/ci.py snapshot
+      - name: Publish checkpoint group zero
+        if: always() && steps.snapshot.outputs.groups >= 1
+        id: g0
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}-g0
+          path: ${{ runner.temp }}/gv-checkpoint/g0/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Publish checkpoint group one
+        if: always() && steps.snapshot.outputs.groups >= 2
+        id: g1
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}-g1
+          path: ${{ runner.temp }}/gv-checkpoint/g1/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Publish checkpoint group two
+        if: always() && steps.snapshot.outputs.groups >= 3
+        id: g2
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}-g2
+          path: ${{ runner.temp }}/gv-checkpoint/g2/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Publish checkpoint group three
+        if: always() && steps.snapshot.outputs.groups >= 4
+        id: g3
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}-g3
+          path: ${{ runner.temp }}/gv-checkpoint/g3/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Publish checkpoint manifest
+        if: always() && steps.snapshot.outputs.groups >= 1
+        id: manifest
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}-meta
+          path: ${{ runner.temp }}/gv-checkpoint/meta/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Record actual uploaded sizes and digests
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_ID: ${{ steps.engine.outputs.artifact-id }}
+          ENGINE_DIGEST: ${{ steps.engine.outputs.artifact-digest }}
+          G0_ID: ${{ steps.g0.outputs.artifact-id }}
+          G0_DIGEST: ${{ steps.g0.outputs.artifact-digest }}
+          G1_ID: ${{ steps.g1.outputs.artifact-id }}
+          G1_DIGEST: ${{ steps.g1.outputs.artifact-digest }}
+          G2_ID: ${{ steps.g2.outputs.artifact-id }}
+          G2_DIGEST: ${{ steps.g2.outputs.artifact-digest }}
+          G3_ID: ${{ steps.g3.outputs.artifact-id }}
+          G3_DIGEST: ${{ steps.g3.outputs.artifact-digest }}
+          META_ID: ${{ steps.manifest.outputs.artifact-id }}
+          META_DIGEST: ${{ steps.manifest.outputs.artifact-digest }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from tools.ci import receipt, native_timings
+          for label in ('ENGINE', 'G0', 'G1', 'G2', 'G3', 'META'):
+              receipt(label, os.environ[label + '_ID'], os.environ[label + '_DIGEST'])
+          native_timings()
+          PY
+      - name: Print final measurements in summary
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: python3 tools/ci.py report
+      - name: Retain measurements and bounded logs
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: measurements-s${{ env.GV_STAGE }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gv-report/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 6
+      - name: Publish continuation result after handoff
+        id: result
+        shell: bash
+        env:
+          GV_STAGE: ${{ env.GV_STAGE }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          progress = json.loads(Path('/home/runner/gv/progress.json').read_text())
+          status = progress['status']
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
+              stream.write(f"status={status}\nattempt={os.environ['GITHUB_RUN_ATTEMPT']}\n")
+          if status == 'failed' or (os.environ['GV_STAGE'] == '12' and status != 'completed'):
+              raise SystemExit('Build did not complete; checkpoint and measurements retained')
+          PY
+  build01:
+    needs: preflight
+    if: needs.preflight.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '1'
+      GV_PREVIOUS: '0'
+      GV_PRODUCER: ${{ needs.preflight.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build02:
+    needs: build01
+    if: needs.build01.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '2'
+      GV_PREVIOUS: '1'
+      GV_PRODUCER: ${{ needs.build01.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build03:
+    needs: build02
+    if: needs.build02.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '3'
+      GV_PREVIOUS: '2'
+      GV_PRODUCER: ${{ needs.build02.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build04:
+    needs: build03
+    if: needs.build03.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '4'
+      GV_PREVIOUS: '3'
+      GV_PRODUCER: ${{ needs.build03.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build05:
+    needs: build04
+    if: needs.build04.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '5'
+      GV_PREVIOUS: '4'
+      GV_PRODUCER: ${{ needs.build04.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build06:
+    needs: build05
+    if: needs.build05.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '6'
+      GV_PREVIOUS: '5'
+      GV_PRODUCER: ${{ needs.build05.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build07:
+    needs: build06
+    if: needs.build06.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '7'
+      GV_PREVIOUS: '6'
+      GV_PRODUCER: ${{ needs.build06.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build08:
+    needs: build07
+    if: needs.build07.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '8'
+      GV_PREVIOUS: '7'
+      GV_PRODUCER: ${{ needs.build07.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build09:
+    needs: build08
+    if: needs.build08.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '9'
+      GV_PREVIOUS: '8'
+      GV_PRODUCER: ${{ needs.build08.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build10:
+    needs: build09
+    if: needs.build09.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '10'
+      GV_PREVIOUS: '9'
+      GV_PRODUCER: ${{ needs.build09.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build11:
+    needs: build10
+    if: needs.build10.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '11'
+      GV_PREVIOUS: '10'
+      GV_PRODUCER: ${{ needs.build10.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
+  build12:
+    needs: build11
+    if: needs.build11.outputs.status == 'running'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      GV_STAGE: '12'
+      GV_PREVIOUS: '11'
+      GV_PRODUCER: ${{ needs.build11.outputs.attempt }}
+    outputs: *stage-outputs
+    steps: *stage-steps
