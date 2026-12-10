@@ -1,0 +1,877 @@
+Safari26 engine privacy hardening (2026-12-10), ported to GeckoView 162 (git 28eab01 = hg 9fa68de0).
+Sources, all MPL-2.0:
+  Tor Browser / Mullvad "Base Browser" (gitlab.torproject.org tpo/applications/tor-browser, branch tor-browser-160.0a1-17.0-2):
+    41599 network ID always empty (BASE_BROWSER_VERSION gate made unconditional)
+    30541 WebGL readPixels refused for content (re-gated on pref webgl.safari26.block-readpixels, set by Strongest only)
+    43386 Firefox UA in RFP-exempt requests
+    44865 no chrome://*/locale/ for web content (moved to 162's chrome branch, after the trusted-UI check)
+    40309 no regional OS locales under RFP
+    40432 no probing of installed apps via external protocol handlers
+    29745 chrome://branding not readable by web content
+    13028 NSS OCSP/libpkix direct sockets off (MOZ_PROXY_BYPASS_PROTECTION gate made unconditional)
+    28125 MediaDrm provisioning not over non-Necko connections
+    12974 NTLM and Negotiate HTTP auth off
+    42660 ProxySelector.openConnectionWithProxy throws, CrashReporter.sendCrashReport no-op
+    42562 (idea) Accept-Language = primary language only (own code, not Tor's supportedLocales API)
+  IronFox (gitlab.com/ironfox-oss/IronFox patches/, Firefox 161):
+    gecko-fix-canvas-randomization (EfficientRandomize was not noising getImageData / WebGL export / readPixels)
+    gecko-prevent-alt-svc-tracking, gecko-prevent-fingerprinting-via-eme, gecko-prevent-fingerprinting-via-chrome-resources,
+    gecko-harden-pdfjs, gecko-prevent-exposing-name-and-vendor-to-extensions,
+    geckoview-disable-speculative-connections, geckoview-disable-network-connectivity-monitoring,
+    geckoview-disable-gms-geolocation (GPS provider only)
+Applied by tools/ci.py with `git apply -p1` after 0001.
+diff --git a/caps/nsScriptSecurityManager.cpp b/caps/nsScriptSecurityManager.cpp
+index 313aa4e..0a58b3c 100644
+--- a/caps/nsScriptSecurityManager.cpp
++++ b/caps/nsScriptSecurityManager.cpp
+@@ -1053,6 +1053,130 @@ nsresult nsScriptSecurityManager::CheckLoadURIFlags(
+         }
+       }
+ 
++      // Only allow some "about:" pages to have access to contentaccessible
++      // "chrome://branding/" assets. Otherwise web pages could easily and
++      // consistently detect the differences between channels when their
++      // branding differs. See tor-browser#43308 and tor-browser#42319.
++      // NOTE: The same assets under the alternative URI
++      // "resource:///chrome/browser/content/branding/" should already be
++      // inaccessible to web content, so we only add a condition for the chrome
++      // path.
++      if (targetScheme.EqualsLiteral("chrome")) {
++        nsAutoCString targetHost;
++        rv = aTargetBaseURI->GetHost(targetHost);
++        NS_ENSURE_SUCCESS(rv, rv);
++        if (targetHost.EqualsLiteral("branding")) {
++          // Disallow any Principal whose scheme is not "about", or is a
++          // contentaccessible "about" URI ("about:blank" or "about:srcdoc").
++          // NOTE: "about:blank" and "about:srcdoc" would be unexpected here
++          // since such a document spawned by a web document should inherit the
++          // same Principal URI. I.e. they would be "http:" or "https:" schemes.
++          // But we add this condition for extra assurances.
++          // NOTE: Documents with null Principals, like "about:blank" typed by
++          // the user, would also be excluded since the Principal URI would be
++          // "moz-nullprincipal:".
++          if (!aSourceBaseURI->SchemeIs("about") ||
++              NS_IsContentAccessibleAboutURI(aSourceBaseURI)) {
++            return NS_ERROR_DOM_BAD_URI;
++          }
++          // Also exclude "about:reader" from accessing branding assets. I.e. if
++          // a web page includes `<img src="chrome://branding/..." />` we do not
++          // want it to render within "about:reader" either.
++          // Though it is unknown whether the information within "about:reader"
++          // would be exploitable by a web page, we also want to exclude
++          // "about:reader" for consistency: if it does not display in the
++          // original web page, it should not display in "about:reader" either.
++          nsAutoCString sourcePath;
++          rv = aSourceBaseURI->GetFilePath(sourcePath);
++          NS_ENSURE_SUCCESS(rv, rv);
++          if (sourcePath.EqualsLiteral("reader")) {
++            return NS_ERROR_DOM_BAD_URI;
++          }
++        }
++      }
++      bool sourceIsRemote = false;
++      nsCOMPtr<nsINetUtil> netUtil = do_GetNetUtil();
++      rv = netUtil->ProtocolHasFlags(aSourceURI,
++                                     nsIProtocolHandler::ALLOWS_PROXY,
++                                     &sourceIsRemote);
++      NS_ENSURE_SUCCESS(rv, rv);
++      if (sourceIsRemote) {
++        nsAutoCString spec;
++        rv = aTargetURI->GetAsciiSpec(spec);
++        NS_ENSURE_SUCCESS(rv, rv);
++        if (StringBeginsWith(spec, "chrome://browser"_ns) || StringBeginsWith(spec, "chrome://ironfox"_ns) ||
++            StringBeginsWith(spec, "chrome://branding/content/about-"_ns) ||
++            StringBeginsWith(spec, "chrome://branding/content/icon"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/aboutInference"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/aboutProcesses.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/aboutUrlClassifier.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/certviewer/components/certificate-section.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/certviewer/components/error-section.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/elements/moz-fieldset.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/content/model-files-view"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/aboutCache.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/aboutCacheEntry.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/aboutNetError.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/autocomplete.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/button.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/checkbox.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/close-icon.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/design-system/text-and-typography.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/design-system/tokens-brand.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/design-system/tokens-platform.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/design-system/tokens-shared.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/error-pages.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/global.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/global-shared.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-down.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-down-12.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-left.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-left-12.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-right.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-right-12.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-up.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/arrow-up-12.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/blocked.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/check.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/check-filled.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/close.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/columnpicker.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/defaultFavicon.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/delete.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/info.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/info-filled.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/link.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/performance.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/icons/settings.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/illustrations/about-license.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/illustrations/no-connection.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/illustrations/security-error.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/in-content/common.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/in-content/common-shared.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/in-content/info-pages.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/in-content/wifi.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/menu.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/menulist.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/notification.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/numberinput.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/offlineSupportPages.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/popup.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/popupnotification.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/radio.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/richlistbox.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/splitter.css"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/tree/sort-asc.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/tree/sort-dsc.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://global/skin/tree/tree.css"_ns) ||
++            StringBeginsWith(spec, "chrome://mozapps/skin/aboutServiceWorkers.css"_ns) ||
++            StringBeginsWith(spec, "chrome://mozapps/skin/extensions/extension.svg"_ns) ||
++            StringBeginsWith(spec, "chrome://mozapps/skin/extensions/extensionGeneric.svg"_ns)) {
++          ReportError(errorTag, aSourceURI, aTargetURI, aFromPrivateWindow,
++                      aInnerWindowID);
++          return NS_ERROR_DOM_BAD_URI;
++        }
++      }
++
+       if (targetScheme.EqualsLiteral("resource")) {
+         if (IsTrustedUISource(aSourceURI, aSourceBaseURI)) {
+           return NS_OK;
+@@ -1079,6 +1203,14 @@ nsresult nsScriptSecurityManager::CheckLoadURIFlags(
+         if (IsTrustedUISource(aSourceURI, aSourceBaseURI)) {
+           return NS_OK;
+         }
++        // Safari26 (tor-browser#44865): web content may not load
++        // chrome://*/locale/ files, whose presence reveals the UI language.
++        nsAutoCString path;
++        if (NS_SUCCEEDED(aTargetURI->GetPathQueryRef(path)) &&
++            StringBeginsWith(path, "/locale/"_ns)) {
++          return NS_ERROR_DOM_BAD_URI;
++        }
++
+         // Otherwise allow the load only if the chrome package is allowlisted.
+         nsCOMPtr<nsIXULChromeRegistry> reg(
+             do_GetService(NS_CHROMEREGISTRY_CONTRACTID));
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index dc47ff0..3b68549 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -2351,7 +2351,7 @@ UniquePtr<uint8_t[]> CanvasRenderingContext2D::GetImageBuffer(
+         PrincipalOrNull(), ret.get(), out_imageSize->width,
+         out_imageSize->height,
+         out_imageSize->width * out_imageSize->height * 4);
+-    if (aExtractionBehavior == CanvasUtils::ImageExtraction::Randomize) {
++    if (aExtractionBehavior == CanvasUtils::ImageExtraction::Randomize || aExtractionBehavior == CanvasUtils::ImageExtraction::EfficientRandomize) {
+       nsRFPService::RandomizePixels(
+           GetCookieJarSettings(), PrincipalOrNull(), ret.get(),
+           out_imageSize->width, out_imageSize->height,
+@@ -6954,7 +6954,7 @@ nsresult CanvasRenderingContext2D::GetImageDataArray(
+   //
+   // Note that we don't need to clone if we will use the place holder because
+   // the place holder doesn't use actual image data.
+-  if (extractionBehavior == CanvasUtils::ImageExtraction::Randomize) {
++  if (extractionBehavior == CanvasUtils::ImageExtraction::Randomize || extractionBehavior == CanvasUtils::ImageExtraction::EfficientRandomize) {
+     if (readback) {
+       readback = CreateDataSourceSurfaceByCloning(readback);
+     }
+@@ -6979,7 +6979,7 @@ nsresult CanvasRenderingContext2D::GetImageDataArray(
+       // service) after we call JS_GetUint8ClampedArrayData, we will
+       // pre-generate the randomness required for GeneratePlaceholderCanvasData.
+       randomData = TryToGenerateRandomDataForPlaceholderCanvasData();
+-    } else if (extractionBehavior == CanvasUtils::ImageExtraction::Randomize) {
++    } else if (extractionBehavior == CanvasUtils::ImageExtraction::Randomize || extractionBehavior == CanvasUtils::ImageExtraction::EfficientRandomize) {
+       // Apply the random noises if canvan randomization is enabled. We don't
+       // need to calculate random noises if we are going to use the place
+       // holder.
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index 12c9ec9..57f9705 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -1435,7 +1435,7 @@ UniquePtr<uint8_t[]> ClientWebGLContext::GetImageBuffer(
+   *out_imageSize = dataSurface->GetSize();
+ 
+   nsRFPService::PotentiallyDumpImage(PrincipalOrNull(), dataSurface);
+-  if (aExtractionBehavior == CanvasUtils::ImageExtraction::Randomize) {
++  if (aExtractionBehavior == CanvasUtils::ImageExtraction::Randomize || aExtractionBehavior == CanvasUtils::ImageExtraction::EfficientRandomize) {
+     return gfxUtils::GetImageBufferWithRandomNoise(
+         dataSurface, premultAlpha, GetCookieJarSettings(), PrincipalOrNull(),
+         out_format);
+@@ -3772,7 +3772,7 @@ void ClientWebGLContext::GetBufferSubData(GLenum target, GLintptr srcByteOffset,
+       if (extraction == CanvasUtils::ImageExtraction::Placeholder) {
+         dom::GeneratePlaceholderCanvasData(destView->size_bytes(),
+                                            destView->Elements());
+-      } else if (extraction == CanvasUtils::ImageExtraction::Randomize) {
++      } else if (extraction == CanvasUtils::ImageExtraction::Randomize || extraction == CanvasUtils::ImageExtraction::EfficientRandomize) {
+         // We have no idea what's in the buffer. So, we randomize it as if each
+         // elemSize bytes is a single element.
+         uint8_t elementsPerGroup = 1,
+@@ -5544,7 +5544,7 @@ void ClientWebGLContext::ReadPixels(GLint x, GLint y, GLsizei width,
+       } else {
+         RecordCanvasUsage(CanvasExtractionAPI::ReadPixels,
+                           CSSIntSize(width, height));
+-        if (extraction == CanvasUtils::ImageExtraction::Randomize) {
++        if (extraction == CanvasUtils::ImageExtraction::Randomize || extraction == CanvasUtils::ImageExtraction::EfficientRandomize) {
+           const auto pii = webgl::PackingInfoInfo::For(desc.pi);
+           // DoReadPixels() requres pii to be Some().
+           MOZ_ASSERT(pii.isSome());
+@@ -5803,6 +5803,14 @@ bool ClientWebGLContext::ReadPixels_SharedPrecheck(
+     return false;
+   }
+ 
++  // Safari26 (tor-browser#30541): with Strongest Protection the app sets
++  // webgl.safari26.block-readpixels, and content readPixels calls are refused.
++  if (StaticPrefs::webgl_safari26_block_readpixels()) {
++    JsWarning("readPixels: Not allowed in Resist Fingerprinting Mode");
++    out_error.Throw(NS_ERROR_DOM_NOT_SUPPORTED_ERR);
++    return false;
++  }
++
+   return true;
+ }
+ 
+diff --git a/dom/media/eme/MediaKeySystemAccessManager.cpp b/dom/media/eme/MediaKeySystemAccessManager.cpp
+index e611957..bd3a4a5 100644
+--- a/dom/media/eme/MediaKeySystemAccessManager.cpp
++++ b/dom/media/eme/MediaKeySystemAccessManager.cpp
+@@ -422,8 +422,8 @@ void MediaKeySystemAccessManager::RequestMediaKeySystemAccess(
+     return;
+   }
+ 
+-  if (!StaticPrefs::media_eme_enabled() &&
+-      !IsClearkeyKeySystem(aRequest->mKeySystem)) {
++  if (!StaticPrefs::media_eme_enabled()) {
++//      !IsClearkeyKeySystem(aRequest->mKeySystem)) {
+     // EME disabled by user, send notification to chrome so UI can inform user.
+     // Clearkey is allowed even when EME is disabled because we want the pref
+     // "media.eme.enabled" only taking effect on proprietary DRMs.
+@@ -432,7 +432,7 @@ void MediaKeySystemAccessManager::RequestMediaKeySystemAccess(
+       MediaKeySystemAccess::NotifyObservers(mWindow, aRequest->mKeySystem,
+                                             MediaKeySystemStatus::Api_disabled);
+     }
+-    aRequest->RejectPromiseWithNotSupportedError("EME has been preffed off"_ns);
++    aRequest->RejectPromiseWithNotSupportedError("The application embedding this user agent has blocked MediaKeySystemAccess"_ns);
+     aRequest->mDiagnostics.StoreMediaKeySystemAccess(
+         mWindow->GetExtantDoc(), aRequest->mKeySystem, false, __func__);
+     return;
+diff --git a/extensions/auth/nsHttpNegotiateAuth.cpp b/extensions/auth/nsHttpNegotiateAuth.cpp
+index 27daece..c9a9bae 100644
+--- a/extensions/auth/nsHttpNegotiateAuth.cpp
++++ b/extensions/auth/nsHttpNegotiateAuth.cpp
+@@ -250,6 +250,10 @@ nsHttpNegotiateAuth::ChallengeReceived(nsIHttpAuthenticableChannel* authChannel,
+                                        nsISupports** continuationState,
+                                        bool* identityInvalid) {
+   *identityInvalid = false;
++
++  /* Always fail Negotiate auth for Tor Browser. We don't need it. */
++  return NS_ERROR_ABORT;
++
+   if (*continuationState) {
+     nsCOMPtr<nsIAuthModule> existing = do_QueryInterface(*continuationState);
+     return existing ? NS_OK : NS_ERROR_UNEXPECTED;
+diff --git a/intl/locale/LocaleService.cpp b/intl/locale/LocaleService.cpp
+index 49a1686..3b5404d 100644
+--- a/intl/locale/LocaleService.cpp
++++ b/intl/locale/LocaleService.cpp
+@@ -493,6 +493,16 @@ LocaleService::GetAppLocaleAsBCP47(nsACString& aRetVal) {
+ 
+ NS_IMETHODIMP
+ LocaleService::GetRegionalPrefsLocales(nsTArray<nsCString>& aRetVal) {
++  // tor-browser#42349, #42771: We cannot use JSLocale because it is spoof
++  // English. So, we use another target for now.
++  if (nsContentUtils::ShouldResistFingerprinting(
++          "This is probably a patch that should be refined. But to get the "
++          "build going, we just keep applying this generic check.",
++          RFPTarget::JSDateTimeUTC)) {
++    GetAppLocalesAsBCP47(aRetVal);
++    return NS_OK;
++  }
++
+   bool useOSLocales =
+       Preferences::GetBool("intl.regional_prefs.use_os_locales", false);
+ 
+diff --git a/mobile/android/geckoview/src/main/AndroidManifest.xml b/mobile/android/geckoview/src/main/AndroidManifest.xml
+index 2495d24..87468a8 100644
+--- a/mobile/android/geckoview/src/main/AndroidManifest.xml
++++ b/mobile/android/geckoview/src/main/AndroidManifest.xml
+@@ -6,7 +6,7 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:tools="http://schemas.android.com/tools">
+ 
+-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
++    <!-- <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/> -->
+     <uses-permission android:name="android.permission.INTERNET"/>
+     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+index 2fc536b..cab1273 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+@@ -292,6 +292,9 @@ public class GeckoAppShell {
+     final List<String> providers = lm.getAllProviders();
+ 
+     for (final String provider : providers) {
++      if (provider != LocationManager.GPS_PROVIDER) {
++        continue;
++      }
+       final Location location = lm.getLastKnownLocation(provider);
+       if (location == null) {
+         continue;
+@@ -337,8 +340,8 @@ public class GeckoAppShell {
+       return true;
+     }
+ 
+-    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+-        && !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
++    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
++//        && !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+       return false;
+     }
+ 
+@@ -357,7 +360,7 @@ public class GeckoAppShell {
+       criteria.setAccuracy(Criteria.ACCURACY_COARSE);
+     }
+ 
+-    final String provider = lm.getBestProvider(criteria, true);
++    final String provider = LocationManager.GPS_PROVIDER;
+     if (provider == null) {
+       return false;
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
+index 0d5a238..33ec1ef 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
+@@ -767,7 +767,7 @@ public class GeckoThread extends Thread {
+     // bother checking here if Gecko is actually loaded or not.
+     // Speculative connection depends on proxy settings,
+     // so the earliest it can happen is after profile is ready.
+-    queueNativeCallUntil(State.PROFILE_READY, GeckoThread.class, "speculativeConnectNative", uri);
++//    queueNativeCallUntil(State.PROFILE_READY, GeckoThread.class, "speculativeConnectNative", uri);
+   }
+ 
+   @UiThread
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+index f15e5ed..00a6f6f 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+@@ -548,63 +548,7 @@ public class GeckoMediaDrmBridge implements GeckoMediaDrm {
+ 
+     @Override
+     public void run() {
+-      if (mCancelled) {
+-        return;
+-      }
+-      HttpURLConnection urlConnection = null;
+-      BufferedReader in = null;
+-      try {
+-        final URI finalURI =
+-            new URI(mURL + "&signedRequest=" + URLEncoder.encode(new String(mDrmRequest), "UTF-8"));
+-        urlConnection = (HttpURLConnection) ProxySelector.openConnectionWithProxy(finalURI);
+-        urlConnection.setRequestMethod("POST");
+-        if (DEBUG) Log.d(LOGTAG, "Provisioning, posting url =" + finalURI.toString());
+-
+-        // Add data
+-        urlConnection.setRequestProperty("Accept", "*/*");
+-        urlConnection.setRequestProperty("User-Agent", getCDMUserAgent());
+-        urlConnection.setRequestProperty("Content-Type", "application/json");
+-
+-        // Execute HTTP Post Request
+-        urlConnection.connect();
+-
+-        final int responseCode = urlConnection.getResponseCode();
+-        if (responseCode == HttpURLConnection.HTTP_OK) {
+-          in = new BufferedReader(new InputStreamReader(urlConnection.getInputStream(), UTF_8));
+-          String inputLine;
+-          final StringBuffer response = new StringBuffer();
+-
+-          while ((inputLine = in.readLine()) != null) {
+-            response.append(inputLine);
+-          }
+-          in.close();
+-          mResponseBody = String.valueOf(response).getBytes(UTF_8);
+-          if (DEBUG) Log.d(LOGTAG, "Provisioning, response received.");
+-          if (mResponseBody != null) Log.d(LOGTAG, "response length=" + mResponseBody.length);
+-        } else {
+-          Log.d(LOGTAG, "Provisioning, server returned HTTP error code :" + responseCode);
+-        }
+-      } catch (final IOException e) {
+-        Log.e(LOGTAG, "Got exception during posting provisioning request ...", e);
+-      } catch (final URISyntaxException e) {
+-        Log.e(LOGTAG, "Got exception during creating uri ...", e);
+-      } finally {
+-        if (urlConnection != null) {
+-          urlConnection.disconnect();
+-        }
+-        try {
+-          if (in != null) {
+-            in.close();
+-          }
+-        } catch (final IOException e) {
+-          Log.e(LOGTAG, "Exception during closing in ...", e);
+-        }
+-      }
+-      synchronized (GeckoMediaDrmBridge.this) {
+-        if (!mCancelled) {
+-          onProvisionResponse(mPromiseId, mResponseBody);
+-        }
+-      }
++      Log.i(LOGTAG, "This is Tor Browser. Skipping.");
+     }
+   }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
+index 2fb4015..503cc42 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
+@@ -29,16 +29,19 @@ import java.util.List;
+ 
+ public class ProxySelector {
+   public static URLConnection openConnectionWithProxy(final URI uri) throws IOException {
+-    final java.net.ProxySelector ps = java.net.ProxySelector.getDefault();
+-    Proxy proxy = Proxy.NO_PROXY;
+-    if (ps != null) {
+-      final List<Proxy> proxies = ps.select(uri);
+-      if (proxies != null && !proxies.isEmpty()) {
+-        proxy = proxies.get(0);
+-      }
+-    }
+-
+-    return uri.toURL().openConnection(proxy);
++    // tor-browser#42660: This should not be used: it cannot safely get tor configs so would be a
++    // proxy bypass risk.
++    throw new IOException("openConnectionWithProxy disabled by tb-42660");
++    // final java.net.ProxySelector ps = java.net.ProxySelector.getDefault();
++    // Proxy proxy = Proxy.NO_PROXY;
++    // if (ps != null) {
++    //   final List<Proxy> proxies = ps.select(uri);
++    //   if (proxies != null && !proxies.isEmpty()) {
++    //     proxy = proxies.get(0);
++    //   }
++    // }
++    //
++    // return uri.toURL().openConnection(proxy);
+   }
+ 
+   public ProxySelector() {}
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
+index f13630c..e986c41 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
+@@ -158,6 +158,11 @@ public class CrashReporter {
+       @NonNull final File minidumpFile,
+       @NonNull final CrashAnnotations extras)
+       throws IOException, URISyntaxException {
++    // tor-browser#42660: makeing a NOP
++    if (true) {
++      return GeckoResult.fromValue("0");
++    }
++
+     Log.d(LOGTAG, "Sending crash report: " + minidumpFile.getPath());
+ 
+     extras.sanitizeForReport();
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+index f30b133..93b5273 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+@@ -43,7 +43,7 @@ import org.mozilla.gecko.Clipboard;
+ import org.mozilla.gecko.EventDispatcher;
+ import org.mozilla.gecko.GeckoAppShell;
+ import org.mozilla.gecko.GeckoJavaSampler;
+-import org.mozilla.gecko.GeckoNetworkManager;
++// import org.mozilla.gecko.GeckoNetworkManager;
+ import org.mozilla.gecko.GeckoScreenChangeListener;
+ import org.mozilla.gecko.GeckoScreenOrientation;
+ import org.mozilla.gecko.GeckoScreenOrientation.ScreenOrientation;
+@@ -192,7 +192,7 @@ public final class GeckoRuntime implements Parcelable {
+       GeckoAppShell.resumeLocation();
+       // Monitor network status and send change notifications to Gecko
+       // while active.
+-      GeckoNetworkManager.getInstance().start(GeckoAppShell.getApplicationContext());
++//      GeckoNetworkManager.getInstance().start(GeckoAppShell.getApplicationContext());
+ 
+       // Set settings that may have changed between last app opening
+       ThreadUtils.postToBackgroundThread(
+@@ -221,7 +221,7 @@ public final class GeckoRuntime implements Parcelable {
+       // Pause listening for locations when in background
+       GeckoAppShell.pauseLocation();
+       // Stop monitoring network status while inactive.
+-      GeckoNetworkManager.getInstance().stop();
++//      GeckoNetworkManager.getInstance().stop();
+       GeckoThread.onPause();
+     }
+   }
+diff --git a/netwerk/protocol/http/nsHttpHandler.cpp b/netwerk/protocol/http/nsHttpHandler.cpp
+index a71612d..88a05c1 100644
+--- a/netwerk/protocol/http/nsHttpHandler.cpp
++++ b/netwerk/protocol/http/nsHttpHandler.cpp
+@@ -8,6 +8,7 @@
+ #include <bitset>
+ 
+ #include "ASpdySession.h"
++#include "CacheObserver.h"
+ #include "EventTokenBucket.h"
+ #include "HttpLog.h"
+ #include "LoadContextInfo.h"
+@@ -1056,7 +1057,7 @@ void nsHttpHandler::BuildUserAgent() {
+   mUserAgent += '/';
+   mUserAgent += mProductSub;
+ 
+-  bool isFirefox = mAppName.EqualsLiteral("Firefox");
++  bool isFirefox = true;
+   if (isFirefox || mCompatFirefoxEnabled) {
+     // "Firefox/x.y" (compatibility) app token
+     mUserAgent += ' ';
+@@ -2299,6 +2300,9 @@ nsHttpHandler::Observe(nsISupports* subject, const char* topic,
+     // clear cache of all authentication credentials.
+     mAuthCache->ClearAll();
+     mPrivateAuthCache->ClearAll();
++    if (CacheObserver::ClearCacheOnShutdown() && mAltSvcCache) {
++      mAltSvcCache->ClearAltServiceMappings();
++    }
+     if (mWifiTickler) mWifiTickler->Cancel();
+ 
+     // Inform nsIOService that network is tearing down.
+diff --git a/netwerk/protocol/http/nsHttpNTLMAuth.cpp b/netwerk/protocol/http/nsHttpNTLMAuth.cpp
+index 4b6e5f7..c18e338 100644
+--- a/netwerk/protocol/http/nsHttpNTLMAuth.cpp
++++ b/netwerk/protocol/http/nsHttpNTLMAuth.cpp
+@@ -194,6 +194,9 @@ nsHttpNTLMAuth::ChallengeReceived(nsIHttpAuthenticableChannel* channel,
+ 
+   *identityInvalid = false;
+ 
++  /* Always fail Negotiate auth for Tor Browser. We don't need it. */
++  return NS_ERROR_ABORT;
++
+   // Start a new auth sequence if the challenge is exactly "NTLM".
+   // If native NTLM auth apis are available and enabled through prefs,
+   // try to use them.
+diff --git a/netwerk/system/android/nsAndroidNetworkLinkService.cpp b/netwerk/system/android/nsAndroidNetworkLinkService.cpp
+index 2a54cac..ec2a9fb 100644
+--- a/netwerk/system/android/nsAndroidNetworkLinkService.cpp
++++ b/netwerk/system/android/nsAndroidNetworkLinkService.cpp
+@@ -126,11 +126,15 @@ nsAndroidNetworkLinkService::GetLinkType(uint32_t* aLinkType) {
+ 
+ NS_IMETHODIMP
+ nsAndroidNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
++#if 1  // Safari26: always on (tor-browser#41599)
++  aNetworkID.Truncate();
++#else
+   if (!mNetlinkSvc) {
+     return NS_ERROR_NOT_AVAILABLE;
+   }
+ 
+   mNetlinkSvc->GetNetworkID(aNetworkID);
++#endif
+   return NS_OK;
+ }
+ 
+diff --git a/netwerk/system/linux/nsNetworkLinkService.cpp b/netwerk/system/linux/nsNetworkLinkService.cpp
+index 75cc06e..deb666d 100644
+--- a/netwerk/system/linux/nsNetworkLinkService.cpp
++++ b/netwerk/system/linux/nsNetworkLinkService.cpp
+@@ -49,11 +49,15 @@ nsNetworkLinkService::GetLinkType(uint32_t* aLinkType) {
+ 
+ NS_IMETHODIMP
+ nsNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
++#if 1  // Safari26: always on (tor-browser#41599)
++  aNetworkID.Truncate();
++#else
+   if (!mNetlinkSvc) {
+     return NS_ERROR_NOT_AVAILABLE;
+   }
+ 
+   mNetlinkSvc->GetNetworkID(aNetworkID);
++#endif
+   return NS_OK;
+ }
+ 
+diff --git a/netwerk/system/mac/nsNetworkLinkService.mm b/netwerk/system/mac/nsNetworkLinkService.mm
+index 5a00460..5a653c0 100644
+--- a/netwerk/system/mac/nsNetworkLinkService.mm
++++ b/netwerk/system/mac/nsNetworkLinkService.mm
+@@ -137,8 +137,12 @@ nsNetworkLinkService::GetLinkType(uint32_t* aLinkType) {
+ 
+ NS_IMETHODIMP
+ nsNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
++#if 1  // Safari26: always on (tor-browser#41599)
++  aNetworkID.Truncate();
++#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
++#endif
+   return NS_OK;
+ }
+ 
+diff --git a/netwerk/system/netlink/NetlinkService.cpp b/netwerk/system/netlink/NetlinkService.cpp
+index b6eb5a0..1a914a4 100644
+--- a/netwerk/system/netlink/NetlinkService.cpp
++++ b/netwerk/system/netlink/NetlinkService.cpp
+@@ -1931,8 +1931,12 @@ void NetlinkService::CalculateNetworkID() {
+ }
+ 
+ void NetlinkService::GetNetworkID(nsACString& aNetworkID) {
++#if 1  // Safari26: always on (tor-browser#41599)
++  aNetworkID.Truncate();
++#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
++#endif
+ }
+ 
+ bool NetlinkService::MatchNetworkID(const nsACString& aNetworkID,
+diff --git a/netwerk/system/win32/nsNotifyAddrListener.cpp b/netwerk/system/win32/nsNotifyAddrListener.cpp
+index 2539f8d..6cd9f81 100644
+--- a/netwerk/system/win32/nsNotifyAddrListener.cpp
++++ b/netwerk/system/win32/nsNotifyAddrListener.cpp
+@@ -115,8 +115,12 @@ nsNotifyAddrListener::GetLinkType(uint32_t* aLinkType) {
+ 
+ NS_IMETHODIMP
+ nsNotifyAddrListener::GetNetworkID(nsACString& aNetworkID) {
++#if 1  // Safari26: always on (tor-browser#41599)
++  aNetworkID.Truncate();
++#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
++#endif
+   return NS_OK;
+ }
+ 
+diff --git a/security/nss/lib/certhigh/ocsp.c b/security/nss/lib/certhigh/ocsp.c
+index ea60254..f140deb 100644
+--- a/security/nss/lib/certhigh/ocsp.c
++++ b/security/nss/lib/certhigh/ocsp.c
+@@ -2926,6 +2926,9 @@ loser:
+ static PRFileDesc *
+ ocsp_ConnectToHost(const char *host, PRUint16 port)
+ {
++#if 1  /* Safari26: always on (tor-browser#13028) */
++    return NULL;
++#else
+     PRFileDesc *sock = NULL;
+     PRIntervalTime timeout;
+     PRNetAddr addr;
+@@ -2984,6 +2987,7 @@ loser:
+     if (netdbbuf != NULL)
+         PORT_Free(netdbbuf);
+     return NULL;
++#endif
+ }
+ 
+ /*
+diff --git a/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c b/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
+index ac5e9d3..4bc88af 100644
+--- a/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
++++ b/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
+@@ -1322,6 +1322,9 @@ pkix_pl_Socket_Create(
+         PKIX_PL_Socket **pSocket,
+         void *plContext)
+ {
++#if 1  /* Safari26: always on (tor-browser#13028) */
++        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
++#else
+         PKIX_PL_Socket *socket = NULL;
+ 
+         PKIX_ENTER(SOCKET, "pkix_pl_Socket_Create");
+@@ -1369,6 +1372,7 @@ cleanup:
+         }
+ 
+         PKIX_RETURN(SOCKET);
++#endif
+ }
+ 
+ /*
+@@ -1418,6 +1422,9 @@ pkix_pl_Socket_CreateByName(
+         PKIX_PL_Socket **pSocket,
+         void *plContext)
+ {
++#if 1  /* Safari26: always on (tor-browser#13028) */
++        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
++#else
+         PRNetAddr netAddr;
+         PKIX_PL_Socket *socket = NULL;
+         char *sepPtr = NULL;
+@@ -1520,6 +1527,7 @@ cleanup:
+         }
+ 
+         PKIX_RETURN(SOCKET);
++#endif
+ }
+ 
+ /*
+@@ -1571,6 +1579,9 @@ pkix_pl_Socket_CreateByHostAndPort(
+         PKIX_PL_Socket **pSocket,
+         void *plContext)
+ {
++#if 1  /* Safari26: always on (tor-browser#13028) */
++        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
++#else
+         PRNetAddr netAddr;
+         PKIX_PL_Socket *socket = NULL;
+         char *sepPtr = NULL;
+@@ -1658,6 +1669,7 @@ cleanup:
+         }
+ 
+         PKIX_RETURN(SOCKET);
++#endif
+ }
+ 
+ /*
+diff --git a/toolkit/components/extensions/parent/ext-runtime.js b/toolkit/components/extensions/parent/ext-runtime.js
+index abc30a2..819cac3 100644
+--- a/toolkit/components/extensions/parent/ext-runtime.js
++++ b/toolkit/components/extensions/parent/ext-runtime.js
+@@ -333,8 +333,8 @@ this.runtime = class extends ExtensionAPIPersistent {
+         },
+ 
+         getBrowserInfo: function () {
+-          const { name, vendor, version, appBuildID } = Services.appinfo;
+-          const info = { name, vendor, version, buildID: appBuildID };
++          const { version, appBuildID } = Services.appinfo;
++          const info = { name: "Firefox", vendor: "Mozilla", version, buildID: appBuildID };
+           return Promise.resolve(info);
+         },
+ 
+diff --git a/toolkit/components/pdfjs/content/web/viewer-geckoview.html b/toolkit/components/pdfjs/content/web/viewer-geckoview.html
+index 95bb10b..16fc331 100644
+--- a/toolkit/components/pdfjs/content/web/viewer-geckoview.html
++++ b/toolkit/components/pdfjs/content/web/viewer-geckoview.html
+@@ -23,6 +23,7 @@ See https://github.com/adobe-type-tools/cmap-resources
+ <html dir="ltr" mozdisallowselectionprint>
+   <head>
+     <meta charset="utf-8" />
++    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'; connect-src 'self'; img-src blob: 'self'; script-src 'self'; style-src 'self'; base-uri 'none'" />
+     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+     <title>PDF.js viewer</title>
+ 
+diff --git a/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs b/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs
+index a31c66c..a2b46a5 100644
+--- a/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs
++++ b/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs
+@@ -11643,13 +11643,24 @@ const PDFViewerApplication = {
+     }
+     const workerParams = AppOptions.getAll(OptionKind.WORKER);
+     Object.assign(GlobalWorkerOptions, workerParams);
++    GlobalWorkerOptions.workerSrc = "resource://pdf.js/build/pdf.worker.mjs";
+     if (args.data && isPdfFile(args.filename)) {
+       this._contentDispositionFilename = args.filename;
+     }
+     const apiParams = AppOptions.getAll(OptionKind.API);
+     const loadingTask = getDocument({
+       ...apiParams,
+-      ...args
++      ...args,
++      cMapPacked: true,
++      cMapUrl: "resource://pdf.js/web/cmaps/",
++      iccUrl: "resource://pdf.js/web/iccs/",
++      isEvalSupported: false,
++      standardFontDataUrl: "resource://pdf.js/web/cmaps/",
++      url: "resource://pdf.js/placeholder.pdf",
++      useSystemFonts: false,
++      useWasm: false,
++      useWorkerFetch: false,
++      wasmUrl: "resource://pdf.js/web/wasm/"
+     });
+     this.pdfLoadingTask = loadingTask;
+     loadingTask.onPassword = (updateCallback, reason) => {
+diff --git a/uriloader/exthandler/nsExternalHelperAppService.cpp b/uriloader/exthandler/nsExternalHelperAppService.cpp
+index bef8847..c763b56 100644
+--- a/uriloader/exthandler/nsExternalHelperAppService.cpp
++++ b/uriloader/exthandler/nsExternalHelperAppService.cpp
+@@ -925,8 +925,32 @@ nsresult nsExternalHelperAppService::GetFileTokenForPath(
+ //////////////////////////////////////////////////////////////////////////////////////////////////////
+ // begin external protocol service default implementation...
+ //////////////////////////////////////////////////////////////////////////////////////////////////////
++
++static const char kExternalProtocolPrefPrefix[] =
++    "network.protocol-handler.external.";
++static const char kExternalProtocolDefaultPref[] =
++    "network.protocol-handler.external-default";
++
+ NS_IMETHODIMP nsExternalHelperAppService::ExternalProtocolHandlerExists(
+     const char* aProtocolScheme, bool* aHandlerExists) {
++  // Replicate the same check performed in LoadURI.
++  // Deny load if the prefs say to do so
++  nsAutoCString externalPref(kExternalProtocolPrefPrefix);
++  externalPref += aProtocolScheme;
++  bool allowLoad = false;
++  *aHandlerExists = false;
++  if (NS_FAILED(Preferences::GetBool(externalPref.get(), &allowLoad))) {
++    // no scheme-specific value, check the default
++    if (NS_FAILED(
++            Preferences::GetBool(kExternalProtocolDefaultPref, &allowLoad))) {
++      return NS_OK;  // missing default pref
++    }
++  }
++
++  if (!allowLoad) {
++    return NS_OK;  // explicitly denied
++  }
++
+   nsCOMPtr<nsIHandlerInfo> handlerInfo;
+   nsresult rv = GetProtocolHandlerInfo(nsDependentCString(aProtocolScheme),
+                                        getter_AddRefs(handlerInfo));
+@@ -969,11 +993,6 @@ NS_IMETHODIMP nsExternalHelperAppService::IsExposedProtocol(
+   return NS_OK;
+ }
+ 
+-static const char kExternalProtocolPrefPrefix[] =
+-    "network.protocol-handler.external.";
+-static const char kExternalProtocolDefaultPref[] =
+-    "network.protocol-handler.external-default";
+-
+ // static
+ bool nsExternalHelperAppService::SchemeRequiresUserActivationToLaunch(
+     nsIPrincipal* aTriggeringPrincipal, const nsACString& aScheme) {
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+index b8bebd0..11133dc 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+@@ -1569,7 +1569,12 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
+       }
+     }
+ 
+-    return TextUtils.join(",", locales.values());
++    // Safari26 (tor-browser#42562, Safari's single navigator language): send only the
++    // primary language, so the OS's other languages and regions are not shown to every site.
++    for (final String primary : locales.values()) {
++      return primary;
++    }
++    return "";
+   }
+ 
+   private static String[] getSystemLocalesForAcceptLanguage() {
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index 8a27d6e..f145ecb 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -21019,6 +21019,13 @@
+   value: true
+   mirror: always
+ 
++# Safari26 (tor-browser#30541): refuse WebGL readPixels for web content.
++# Set by the app only under Strongest Protection.
++- name: webgl.safari26.block-readpixels
++  type: RelaxedAtomicBool
++  value: false
++  mirror: always
++
+ - name: webgl.fake-verts.max
+   type: RelaxedAtomicUint32
+   value: 10*1000*1000  # 10M as vec4 is count*4*4 = 160MB

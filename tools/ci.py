@@ -38,6 +38,8 @@ GIB = 1024**3
 MIN_TOTAL_RAM = 12 * GIB
 MIN_AVAILABLE_RAM = 8 * GIB
 # Mozilla's PGO profile for this exact revision (generate-profile-android-aarch64-shippable/opt, expires 2027-12-04).
+RUNNER_ANDROID_VARS = ("ANDROID_HOME", "ANDROID_NDK", "ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME",
+                       "ANDROID_NDK_ROOT", "ANDROID_SDK_ROOT")
 PGO_URL = "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/cnniTMCQStqQwraKgG5Ghw/artifacts/public/build/profdata.tar.xz"
 PGO_SHA256 = "3b738c578201b3fcced8ef16f222b43b5d92dc5a80269d022ef47ba749c599ca"
 SWAP_GIB = 16   # extra swap for the cross-language LTO link of libxul on a 16 GB runner
@@ -291,6 +293,12 @@ def environment():
     # Run 48552396767: mozboot ensure_rust_modern found the runner's preinstalled ~/.cargo/bin/rustup on PATH, which
     # read the empty RUSTUP_HOME above ("no default is configured") and failed on `component add rustfmt`. Hide it so
     # mozboot takes its own install_rust route into the retained CARGO_HOME/RUSTUP_HOME.
+    # Run 48621717109 build01: the runner image presets these to its own SDK/NDK under /usr/local/lib/android, which
+    # initialize() deletes. mozboot android.py uses ANDROID_NDK_HOME as NDK_PATH, found it missing on every bootstrap and
+    # re-unzipped the NDK over the restored state/android-ndk-r30 (unzip "replace ...?" prompt -> EOF -> exit 1).
+    # Cleared so mozboot, configure and Gradle all use the retained state/ toolchain.
+    for name in RUNNER_ANDROID_VARS:
+        os.environ.pop(name, None)
     runner_cargo = str(Path.home() / ".cargo/bin")
     os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"
     os.environ["PATH"] = str(ROOT / "cargo/bin") + ":" + ":".join(

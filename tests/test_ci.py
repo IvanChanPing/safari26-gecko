@@ -22,6 +22,14 @@ spec.loader.exec_module(ci)
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_environment_clears_runner_android_paths(self):
+        # Run 48621717109: a stale runner ANDROID_NDK_HOME made mozboot re-unzip the NDK on resume.
+        stale = {name: "/usr/local/lib/android/gone" for name in ci.RUNNER_ANDROID_VARS}
+        with mock.patch.dict(os.environ, stale):
+            ci.environment()
+            self.assertFalse([name for name in ci.RUNNER_ANDROID_VARS if name in os.environ])
+            self.assertTrue(os.environ["MOZBUILD_STATE_PATH"].endswith("state"))
+
     def test_hash_identity_and_missing_part_rejection(self):
         with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
             root = Path(tmp)
