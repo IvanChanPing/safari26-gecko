@@ -8,7 +8,8 @@ Sources, all MPL-2.0:
     40309 no regional OS locales under RFP
     40432 no probing of installed apps via external protocol handlers
     29745 chrome://branding not readable by web content
-    13028 NSS OCSP/libpkix direct sockets off (MOZ_PROXY_BYPASS_PROTECTION gate made unconditional)
+    13028 NSS OCSP direct socket off (MOZ_PROXY_BYPASS_PROTECTION gate made unconditional); the libpkix half is left out:
+      security/moz.build sets disable_libpkix=1, and with the gate on its PKIX_ERROR has no PKIX_ENTER/cleanup and cannot compile
     28125 MediaDrm provisioning not over non-Necko connections
     12974 NTLM and Negotiate HTTP auth off
     42660 ProxySelector.openConnectionWithProxy throws, CrashReporter.sendCrashReport no-op
@@ -671,64 +672,6 @@ index ea60254..f140deb 100644
      if (netdbbuf != NULL)
          PORT_Free(netdbbuf);
      return NULL;
-+#endif
- }
- 
- /*
-diff --git a/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c b/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
-index ac5e9d3..4bc88af 100644
---- a/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
-+++ b/security/nss/lib/libpkix/pkix_pl_nss/module/pkix_pl_socket.c
-@@ -1322,6 +1322,9 @@ pkix_pl_Socket_Create(
-         PKIX_PL_Socket **pSocket,
-         void *plContext)
- {
-+#if 1  /* Safari26: always on (tor-browser#13028) */
-+        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
-+#else
-         PKIX_PL_Socket *socket = NULL;
- 
-         PKIX_ENTER(SOCKET, "pkix_pl_Socket_Create");
-@@ -1369,6 +1372,7 @@ cleanup:
-         }
- 
-         PKIX_RETURN(SOCKET);
-+#endif
- }
- 
- /*
-@@ -1418,6 +1422,9 @@ pkix_pl_Socket_CreateByName(
-         PKIX_PL_Socket **pSocket,
-         void *plContext)
- {
-+#if 1  /* Safari26: always on (tor-browser#13028) */
-+        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
-+#else
-         PRNetAddr netAddr;
-         PKIX_PL_Socket *socket = NULL;
-         char *sepPtr = NULL;
-@@ -1520,6 +1527,7 @@ cleanup:
-         }
- 
-         PKIX_RETURN(SOCKET);
-+#endif
- }
- 
- /*
-@@ -1571,6 +1579,9 @@ pkix_pl_Socket_CreateByHostAndPort(
-         PKIX_PL_Socket **pSocket,
-         void *plContext)
- {
-+#if 1  /* Safari26: always on (tor-browser#13028) */
-+        PKIX_ERROR(PKIX_PRNEWTCPSOCKETFAILED);
-+#else
-         PRNetAddr netAddr;
-         PKIX_PL_Socket *socket = NULL;
-         char *sepPtr = NULL;
-@@ -1658,6 +1669,7 @@ cleanup:
-         }
- 
-         PKIX_RETURN(SOCKET);
 +#endif
  }
  
