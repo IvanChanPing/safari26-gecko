@@ -37,6 +37,10 @@ GIB = 1024**3
 # Mozilla's recommended 8 GB plus unit headroom as available physical memory.
 MIN_TOTAL_RAM = 12 * GIB
 MIN_AVAILABLE_RAM = 8 * GIB
+# Mozilla's PGO profile for this exact revision (generate-profile-android-aarch64-shippable/opt, expires 2027-12-04).
+PGO_URL = "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/cnniTMCQStqQwraKgG5Ghw/artifacts/public/build/profdata.tar.xz"
+PGO_SHA256 = "3b738c578201b3fcced8ef16f222b43b5d92dc5a80269d022ef47ba749c599ca"
+SWAP_GIB = 16   # extra swap for the cross-language LTO link of libxul on a 16 GB runner
 PUBLICATION = "geckoview:publishDebugPublicationToMavenRepository"
 
 
@@ -213,7 +217,8 @@ def identity():
             "mozconfig_sha256": digest(WORK / "mozconfig"),
             "driver_sha256": digest(Path(__file__)),
             "workflow_sha256": digest(WORK / ".github/workflows/geckoview.yml"),
-            "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest()}
+            "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest(),
+            "pgo_sha256": PGO_SHA256}
 
 
 def patch_files():
@@ -353,6 +358,15 @@ def prepare():
     environment()
     bootstrap()
     verify_source()
+    pgo = ROOT / "pgo"
+    pgo.mkdir(exist_ok=True)
+    checked("pgo-fetch", ["curl", "-fsSL", "--retry", "3", "-o", str(pgo / "profdata.tar.xz"), PGO_URL], 600)
+    if digest(pgo / "profdata.tar.xz") != PGO_SHA256:
+        raise ValueError("Mozilla PGO profile digest mismatch")
+    checked("pgo-extract", ["tar", "-xJf", str(pgo / "profdata.tar.xz"), "-C", str(pgo)], 600)
+    for name in ("merged.profdata", "en-US.log"):
+        if not (pgo / name).is_file():
+            raise RuntimeError("PGO profile archive lacks " + name)
     for patch in patch_files():
         checked("patch-" + patch.stem, ["git", "-C", str(ROOT / "src"), "apply", "-p1", str(patch)], 60)
     (ROOT / "patched-diff.sha256").write_text(hashlib.sha256(subprocess.check_output(["git", "-C", str(ROOT / "src"), "diff", "HEAD"])).hexdigest())
@@ -367,6 +381,16 @@ def prepare():
     save(ROOT / "progress.json", {"identity": identity(), "phase": 0, "status": "running"})
 
 
+def add_swap():
+    """Purpose: room for the cross-LTO libxul link. Invocation: start of each compile slot (fresh VM).
+    Contract: swap file beside, never inside, the checkpointed tree; failure is logged, not fatal.
+    Verification: memory samples in metrics.json (swap_used_bytes)."""
+    swap = ROOT.parent / "gv-swap"
+    script = (f"set -e; [ -f {swap} ] || sudo fallocate -l {SWAP_GIB}G {swap}; sudo chmod 600 {swap}; "
+              f"sudo mkswap {swap} >/dev/null; sudo swapon {swap}; swapon --show")
+    run("swap", ["bash", "-c", script], 300)
+
+
 def continue_build():
     """Purpose: resume the earliest unfinished canonical build/package/publication.
     Invocation: each compile slot. Contract: absolute 270-minute job deadline;
@@ -376,6 +400,7 @@ def continue_build():
     environment()
     bootstrap()
     verify_source()
+    add_swap()
     progress = json.loads((ROOT / "progress.json").read_text())
     if progress["identity"] != identity():
         raise ValueError("Restored progress identity mismatch")

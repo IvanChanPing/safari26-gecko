@@ -1,4 +1,9 @@
-# Purpose: unchanged upstream native arm64 engine, within a standard runner's RAM.
+# Purpose: upstream native arm64 engine + Safari26 patches, within a standard runner's RAM.
+# 2026-12-10 (user: speed profile + LTO "in both versions"): optimised like Mozilla's own shippable builds,
+# build/mozconfig.common @28eab01 lines 25-30: MOZ_LTO=cross + --enable-profile-use=cross + jarlog + profile path,
+# fed with Mozilla's own profile for this exact revision (generate-profile-android-aarch64-shippable/opt,
+# task cnniTMCQStqQwraKgG5Ghw profdata.tar.xz, fetched and hash-checked by tools/ci.py prepare). The published
+# GeckoView AAR (task EQdaYAemSZq6PFXu24B5WA) had neither (-O2, no -flto, no profdata).
 # Invocation: MOZCONFIG is set by the build action; never source an automation mozconfig.
 # Contract: no artifact build, LTO, PGO, symbols, tests or Fenix/Focus selection.
 # Verification: mach configure and Gradle task discovery run in remote preflight.
@@ -8,6 +13,9 @@ ac_add_options --disable-debug
 ac_add_options --enable-optimize
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-tests
-ac_add_options --disable-lto
+export MOZ_LTO=cross
+ac_add_options --enable-profile-use=cross
+ac_add_options --with-pgo-jarlog=/home/runner/gv/pgo/en-US.log
+ac_add_options --with-pgo-profile-path=/home/runner/gv/pgo/merged.profdata
 mk_add_options MOZ_OBJDIR=/home/runner/gv/obj
 mk_add_options MOZ_MAKE_FLAGS=-j2
