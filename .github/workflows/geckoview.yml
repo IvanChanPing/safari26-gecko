@@ -138,6 +138,8 @@ jobs:
           compression-level: 0
       - name: Record actual uploaded sizes and digests
         if: always()
+        # bookkeeping only: it must never fail the job and skip the build chain (run 48616170517)
+        continue-on-error: true
         timeout-minutes: 3
         shell: bash
         env:

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -502,9 +503,24 @@ def receipt(label, artifact_id, artifact_digest):
         return
     url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact_id}"
     request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        data = json.load(response)
+    # Run 48616170517: GET artifacts/{id} returned 404 1.3 s after upload-artifact finalized it (200 minutes later),
+    # so a just-finalized artifact can be briefly invisible. Retry a 404 a few times; record any final error.
+    data, error = None, None
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                data = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            error = f"HTTP {exc.code}"
+            if exc.code != 404:
+                break
+            time.sleep(3 * (attempt + 1))
     metrics = load_metrics()
+    if data is None:
+        metrics["uploads"].append({"label": label, "id": artifact_id, "digest": artifact_digest, "error": error})
+        save(REPORT / "metrics.json", metrics)
+        return
     metrics["uploads"].append({"label": label, "id": artifact_id, "digest": artifact_digest,
                                "stored_bytes": data["size_in_bytes"], "expired": data["expired"]})
     save(REPORT / "metrics.json", metrics)
