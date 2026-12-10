@@ -276,7 +276,13 @@ def environment():
                       GRADLE_USER_HOME=str(ROOT / "gradle"), XDG_CACHE_HOME=str(ROOT / "cache"),
                       CARGO_BUILD_JOBS="2", MACH_TELEMETRY_NO_SUBMIT="1",
                       MACH_NO_TERMINAL_FOOTER="1")
-    os.environ["PATH"] = str(ROOT / "cargo/bin") + ":" + os.environ["PATH"]
+    # Run 48552396767: mozboot ensure_rust_modern found the runner's preinstalled ~/.cargo/bin/rustup on PATH, which
+    # read the empty RUSTUP_HOME above ("no default is configured") and failed on `component add rustfmt`. Hide it so
+    # mozboot takes its own install_rust route into the retained CARGO_HOME/RUSTUP_HOME.
+    runner_cargo = str(Path.home() / ".cargo/bin")
+    os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"
+    os.environ["PATH"] = str(ROOT / "cargo/bin") + ":" + ":".join(
+        d for d in os.environ["PATH"].split(":") if d.rstrip("/") != runner_cargo)
 
 
 def bootstrap():
