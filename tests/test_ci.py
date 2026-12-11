@@ -82,12 +82,22 @@ class CheckpointTests(unittest.TestCase):
                     ci.verify_lto_toolchains()
 
     def test_environment_clears_runner_android_paths(self):
-        # Run 48621717109: a stale runner ANDROID_NDK_HOME made mozboot re-unzip the NDK on resume.
+        # Purpose: reject deleted runner SDK paths and retain an independent cache wrapper.
+        # Invocation: unittest; fixtures stay on PROJECT.parent's mounted volume.
+        # Contract: never write the real runner path or invoke a compiler/cache process.
+        # Verification: copied wrapper bytes and RUSTC_WRAPPER match the retained path.
         stale = {name: "/usr/local/lib/android/gone" for name in ci.RUNNER_ANDROID_VARS}
-        with mock.patch.dict(os.environ, stale):
-            ci.environment()
-            self.assertFalse([name for name in ci.RUNNER_ANDROID_VARS if name in os.environ])
-            self.assertTrue(os.environ["MOZBUILD_STATE_PATH"].endswith("state"))
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            provided = root / "provided-sccache"
+            provided.write_bytes(b"fixture wrapper")
+            with mock.patch.object(ci, "ROOT", root), \
+                    mock.patch.dict(os.environ, {**stale, "SCCACHE_PATH": str(provided)}):
+                ci.environment()
+                self.assertFalse([name for name in ci.RUNNER_ANDROID_VARS if name in os.environ])
+                self.assertTrue(os.environ["MOZBUILD_STATE_PATH"].endswith("state"))
+                self.assertEqual(os.environ["RUSTC_WRAPPER"], str(root / "sccache/sccache"))
+                self.assertEqual((root / "sccache/sccache").read_bytes(), provided.read_bytes())
 
     def test_hash_identity_and_missing_part_rejection(self):
         with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:

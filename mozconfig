@@ -13,6 +13,12 @@ ac_add_options --disable-debug
 ac_add_options --enable-optimize
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-tests
+# Purpose: share unchanged compiler outputs through the GHA sccache backend.
+# Invocation: configure; tools/ci.py installs this stable action-provided path.
+# Contract: optional cached results never replace retained build checkpoints.
+# Verification: configure output and stage sccache statistics in CI.
+ac_add_options --with-ccache=/home/runner/gv/sccache/sccache
+export RUSTC_WRAPPER=/home/runner/gv/sccache/sccache
 export MOZ_LTO=cross
 ac_add_options --enable-profile-use=cross
 ac_add_options --with-pgo-jarlog=/home/runner/gv/pgo/en-US.log

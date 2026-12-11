@@ -12,10 +12,13 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: geckoview-baseline
+  group: geckoview-stock-arm64-${{ github.ref }}
   cancel-in-progress: false
 env:
   GV_ROOT: /home/runner/gv
+  SCCACHE_GHA_ENABLED: 'true'
+  SCCACHE_GHA_VERSION: 'safari26-stock-arm64-pgo-v1'
+  SCCACHE_CLIENT_SIDE: 'false'
 jobs:
   preflight:
     runs-on: ubuntu-24.04
@@ -29,6 +32,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Purpose: reuse per-compiler outputs without relying on cache for recovery.
+      # Invocation: every native stage, including restored continuation jobs.
+      # Contract: checksummed pinned binary; action exports fresh GHA credentials.
+      # Verification: post-action stats plus native configure/compile evidence.
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.16.0
       - name: Record clock and measure disk cleanup
         shell: bash
         env:

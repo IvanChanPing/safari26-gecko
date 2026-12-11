@@ -228,8 +228,14 @@ def identity():
 
 
 def patch_files():
-    """Safari26 engine patches (gecko-patches/*.patch, applied in name order after the clean-source check)."""
-    return sorted((WORK / "gecko-patches").glob("*.patch"))
+    """Purpose: select only stock-compatible ARM64 native changes.
+    Invocation: identity and prepare; the original stripped 0002 is evidence only.
+    Contract: screen correction first, then selected native privacy patches. Java,
+    manifest and omni overlays are applied separately to stock, never compiled out.
+    Verification: pinned-source application and stock AAR parity in CI.
+    """
+    return [WORK / "gecko-patches/0001-rfp-screen-size-includes-dynamic-toolbar.patch"] + sorted(
+        (WORK / "native-patches").glob("*.patch"))
 
 
 def verify_manifest(folder, expected=None):
@@ -307,6 +313,16 @@ def environment():
     os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"
     os.environ["PATH"] = str(ROOT / "cargo/bin") + ":" + ":".join(
         d for d in os.environ["PATH"].split(":") if d.rstrip("/") != runner_cargo)
+    # Purpose: stable compiler-wrapper path across fresh continuation runners.
+    # Invocation: prepare/continue before bootstrap or configure.
+    # Contract: action installs a checksum-checked version; GHA credentials remain
+    # in process environment, never the checkpoint. Cache is expendable; retained
+    # objdir/checkpoints remain the recovery authority. Both native and Rust use it.
+    # Verification: configure and uploaded sccache statistics in every CI stage.
+    wrapper = ROOT / "sccache/sccache"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(os.environ["SCCACHE_PATH"], wrapper)
+    os.environ["RUSTC_WRAPPER"] = str(wrapper)
 
 
 def bootstrap():

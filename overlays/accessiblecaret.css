@@ -1,0 +1,15 @@
+
+
+/* safari26-ios-handles */
+:host(.left) > #image, :host(.right) > #image { background-image: none; }
+:host(.left) > #text-overlay, :host(.right) > #text-overlay {
+  position: relative; margin-left: 0; padding-left: 0; padding-right: 0;
+}
+:host(.left) > #text-overlay::before, :host(.right) > #text-overlay::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 51.47%; width: 5.88%; background: #0088FE;
+}
+:host(.left) > #text-overlay::after, :host(.right) > #text-overlay::after {
+  content: ""; position: absolute; left: 39.71%; width: 29.41%; aspect-ratio: 1; border-radius: 50%; background: #0088FE;
+}
+:host(.left) > #text-overlay::after { bottom: 100%; }
+:host(.right) > #text-overlay::after { top: 100%; }
