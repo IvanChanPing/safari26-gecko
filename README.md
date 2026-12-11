@@ -1,9 +1,16 @@
 # Safari26 GeckoView baseline
 
-Builds **unchanged** Mozilla GeckoView 162.0 source for **arm64-v8a only** on the
+Builds selected native changes against Mozilla GeckoView 162.0 source for **arm64-v8a only** on the
 free standard `ubuntu-24.04` runner in a **public** repository. It does not build
 Safari26, Fenix, Focus or an x86 engine. This measures a resource-constrained
 native build; its configuration is not Mozilla's official release configuration.
+
+The stock-first candidate starts with Mozilla's complete `162.0.20261204170453`
+AAR. `Stock ARM64 overlay` repacks only caret CSS, extension-reported branding and
+ordinary connection defaults, retains stock Java/PDF/locales/permissions and ARM64
+native bytes, and publishes a distinct Maven coordinate with the stock dependency
+graph. Every candidate runs `tools/aar-parity.py STOCK.aar CANDIDATE.aar`.
+No shipping Safari26 APK or app main branch is changed by these workflows.
 
 Source: hg `9fa68de01c402c443a7c85fd9b4d5f6ca3405a07`, mapped by Mozilla Lando to
 Git `28eab01ab96ba4885f9f693a946bf027b7d15658` in `mozilla-firefox/firefox`.
@@ -37,8 +44,13 @@ Checkpoints retain source (including shallow Git metadata), objdir, Mozilla
 toolchains, Cargo/Rust state and Gradle caches at identical absolute paths.
 They are tar/zstd archives split into 1 GiB files, grouped into at most four
 8 GiB artifacts. Each producer also uploads hashes and a manifest. All parts
-are checked before extraction. `actions/cache` is deliberately unused: its
-default 10 GB allowance and eviction cannot preserve this tree reliably.
+are checked before extraction. Checkpoints use retained artifacts, not cache:
+cache allowance and eviction cannot preserve this tree reliably. Separately,
+Mozilla's sccache action supplies pinned sccache0.16.0 and GitHub Actions backend
+credentials for C++ and Rust compiler results. `SCCACHE_GHA_VERSION` is stable
+across source edits; compiler/source/options hashes control reuse. Cache misses
+or eviction do not remove checkpoints. The action reports actual hit/miss stats;
+no timing or hit-rate improvement is asserted before remote evidence.
 Checkpoints are immutable and kept **30 days**; output/metrics **90 days**,
 subject to repository policy. There is no automatic checkpoint deletion.
 
@@ -78,11 +90,15 @@ for official quotes, sources and this boundary.
 
 ## Future patches
 
-`patches/` intentionally exists and is **empty** in this attempt (Git does not
-track empty directories, so create it after checkout; preflight does so).
-Preflight rejects every file in it. Future attempts can add ordered numbered
-patches after a separate review, with patch digests included in checkpoint
-identity. Since 2026-12-10 the workflow applies `gecko-patches/*.patch` (in name order) right after the clean-source check; their digest is part of the checkpoint identity. 0001: Strongest's spoofed screen size includes the dynamic toolbar, so screen.height is never smaller than innerHeight. Optimisation (2026-12-10): like Mozilla's shippable builds, cross-language thin LTO + PGO using Mozilla's own profile for this revision (tools/ci.py PGO_URL/PGO_SHA256); each compile slot adds 16 GiB swap beside the tree for the LTO link. 0002 (2026-12-10): privacy hardening ported from Tor Browser/Mullvad Base Browser and IronFox (list and sources in the patch header). tools/ci.py clears the runner's ANDROID_* variables, which point at the SDK that cleanup deletes (run 48621717109 build01 re-unzipped the NDK on resume and failed).
+The original `gecko-patches/0002` remains as evidence and is not applied. The
+driver selects unchanged screen correction `gecko-patches/0001`, then ordered
+`native-patches/*.patch`. These retain canvas/WebGL, regional-locale, Alt-Svc and
+external-protocol privacy changes, with reversible chrome-resource restrictions.
+No Java, manifest, DRM, auth, PDF, OCSP or network-monitoring removal is selected.
+The selected patch digest is part of checkpoint identity. Cross-language LTO,
+Mozilla's exact-revision PGO profile and16 GiB swap per compile slot remain.
+Fingerprint packages B–E require their own completed implementation and acceptance;
+their presence is not claimed by the current selected-native patch set.
 
 ## Local checks
 
