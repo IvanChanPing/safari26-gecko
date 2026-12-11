@@ -38,9 +38,13 @@ The ordered patch set and its digest are recorded in provenance.
 The parity branch restores stock capabilities removed by 0002. Patch 0003
 retains privacy defaults through reversible EME, integrated-authentication and
 location prefs while restoring explicit Java API operations. Patch 0004 restores
-the upstream PDF viewer's document URL and bundled resource handling. Native
-configure clears the build-time signing requirement so GeckoView's existing
-signature preference can control add-on installation.
+the upstream PDF viewer's document URL and bundled resource handling. Patch 0005
+restores legacy OCSP/network helpers with a reversible Android network-ID policy.
+Patch 0006 keeps chrome-resource anti-fingerprinting enabled by default while
+`privacy.safari26.restrict-chrome-resources=false` restores upstream accessibility
+checks, including branding and locale resources. Native configure clears the
+build-time signing requirement so GeckoView's existing signature preference can
+control add-on installation.
 
 Packaging uses Mozilla's `mach package-multi-locale` with all 98 Android locales
 plus en-US, from unified localization revision

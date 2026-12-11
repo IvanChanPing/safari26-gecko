@@ -1,0 +1,88 @@
+Safari26 reversible chrome-resource policy (2026-12-11 18:31 UTC).
+Purpose: keep the privacy default without deleting stock resource-loading capability.
+Invocation: applied after0001-0005 by tools/ci.py.
+Contract: privacy.safari26.restrict-chrome-resources=false skips all Safari26-only
+branding/path/locale rejection gates; original principal/allowlist checks remain.
+Verification: pinned-source patch round-trip; native compilation and UI checks in CI.
+
+diff --git a/caps/nsScriptSecurityManager.cpp b/caps/nsScriptSecurityManager.cpp
+--- a/caps/nsScriptSecurityManager.cpp
++++ b/caps/nsScriptSecurityManager.cpp
+@@ -22,6 +22,7 @@
+ #include "mozilla/Preferences.h"
+ #include "mozilla/SourceLocation.h"
+ #include "mozilla/StaticPrefs_extensions.h"
++#include "mozilla/StaticPrefs_privacy.h"
+ #include "mozilla/StaticPrefs_security.h"
+ #include "mozilla/StaticPtr.h"
+ #include "mozilla/StoragePrincipalHelper.h"
+@@ -1053,6 +1054,13 @@
+         }
+       }
+ 
++      // Purpose: preserve stock resource accessibility as a reversible privacy choice.
++      // Invocation: every UI-resource load, before any Safari26-only denial gate.
++      // Contract: false skips all added checks; upstream principal/allowlist checks remain.
++      // Verification: exact patch/control-flow review; compiled and page checks run in CI.
++      const bool restrictContentChrome =
++          StaticPrefs::privacy_safari26_restrict_chrome_resources();
++
+       // Only allow some "about:" pages to have access to contentaccessible
+       // "chrome://branding/" assets. Otherwise web pages could easily and
+       // consistently detect the differences between channels when their
+@@ -1061,7 +1069,7 @@
+       // "resource:///chrome/browser/content/branding/" should already be
+       // inaccessible to web content, so we only add a condition for the chrome
+       // path.
+-      if (targetScheme.EqualsLiteral("chrome")) {
++      if (restrictContentChrome && targetScheme.EqualsLiteral("chrome")) {
+         nsAutoCString targetHost;
+         rv = aTargetBaseURI->GetHost(targetHost);
+         NS_ENSURE_SUCCESS(rv, rv);
+@@ -1095,11 +1103,13 @@
+         }
+       }
+       bool sourceIsRemote = false;
+-      nsCOMPtr<nsINetUtil> netUtil = do_GetNetUtil();
+-      rv = netUtil->ProtocolHasFlags(aSourceURI,
+-                                     nsIProtocolHandler::ALLOWS_PROXY,
+-                                     &sourceIsRemote);
+-      NS_ENSURE_SUCCESS(rv, rv);
++      if (restrictContentChrome) {
++        nsCOMPtr<nsINetUtil> netUtil = do_GetNetUtil();
++        rv = netUtil->ProtocolHasFlags(aSourceURI,
++                                      nsIProtocolHandler::ALLOWS_PROXY,
++                                      &sourceIsRemote);
++        NS_ENSURE_SUCCESS(rv, rv);
++      }
+       if (sourceIsRemote) {
+         nsAutoCString spec;
+         rv = aTargetURI->GetAsciiSpec(spec);
+@@ -1206,7 +1216,8 @@
+         // Safari26 (tor-browser#44865): web content may not load
+         // chrome://*/locale/ files, whose presence reveals the UI language.
+         nsAutoCString path;
+-        if (NS_SUCCEEDED(aTargetURI->GetPathQueryRef(path)) &&
++        if (restrictContentChrome &&
++            NS_SUCCEEDED(aTargetURI->GetPathQueryRef(path)) &&
+             StringBeginsWith(path, "/locale/"_ns)) {
+           return NS_ERROR_DOM_BAD_URI;
+         }
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -18434,6 +18434,14 @@
+ # Prefs starting with "privacy."
+ #---------------------------------------------------------------------------
+ 
++# Safari26 privacy choice: false restores upstream content-accessible chrome
++# resource loading. Read once per URI check; atomic mirror permits native callers
++# on any thread. All original principal and package allowlist checks remain.
++- name: privacy.safari26.restrict-chrome-resources
++  type: RelaxedAtomicBool
++  value: true
++  mirror: always
++
+ # Annotate trackers using the strict list. If set to false, the basic list will
+ # be used instead.
+ - name: privacy.annotate_channels.strict_list.enabled

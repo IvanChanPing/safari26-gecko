@@ -9,3 +9,5 @@
 - 2026-12-11 17:16 Correct ARMv7 Rust std provisioning to the pinned Thumb2 NEON configure target and independently assert ABI contracts; preserve engine patches and other ABI configurations. Native compilation and runtime acceptance remain pending.
 
 - 2026-12-11 17:33 Add canonical Mozilla fat-AAR assembly dispatch with validated immutable native inputs, preserved seed state, separate objects, retained checkpoints and final native/locale/resource checks. Actual assembly and runtime acceptance remain pending.
+
+- 2026-12-11 18:32 Preserve chrome-resource privacy defaults behind a reversible atomic preference, retaining upstream accessibility checks. Six-patch source round-trip passed; 21 tests passed and one snapshot test was capacity-guard blocked. Native acceptance remains pending.
