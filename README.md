@@ -1,8 +1,9 @@
 # Safari26 GeckoView baseline
 
-Builds **unchanged** Mozilla GeckoView 162.0 source for **arm64-v8a only** on the
+Builds pinned Mozilla GeckoView 162.0 source with Safari26 patches for a selected
+**arm64-v8a, armeabi-v7a or x86_64** ABI on the
 free standard `ubuntu-24.04` runner in a **public** repository. It does not build
-Safari26, Fenix, Focus or an x86 engine. This measures a resource-constrained
+Safari26, Fenix or Focus. This measures a resource-constrained
 native build; its configuration is not Mozilla's official release configuration.
 
 Source: hg `9fa68de01c402c443a7c85fd9b4d5f6ca3405a07`, mapped by Mozilla Lando to
@@ -15,7 +16,8 @@ The publishing owner creates a **public** repository, adds these files to its
 default branch and opens **Actions → GeckoView baseline → Run workflow**.
 There is **only `workflow_dispatch`**; pushes never start a build. No secrets,
 paid runner or organization are required. Repository Actions policies must allow
-the official checkout/upload/download actions. Do not start a second attempt.
+the official checkout/upload/download actions. Choose one ABI per dispatch;
+concurrency is isolated per ABI. Do not duplicate an active attempt for that ABI.
 
 Preflight requires 12 GiB total and 8 GiB available RAM, cleans unused runner
 tools, prints `df` before/after, bootstraps the
@@ -28,10 +30,27 @@ The workflow fails if its final slot still needs compilation.
 
 ## Outputs and recovery
 
-`geckoview-arm64-a<attempt>` contains the **whole Maven repository**, SHA256SUMS,
+`geckoview-<abi>-a<attempt>` contains the **whole Maven repository**, SHA256SUMS,
 source/configuration provenance and the AAR. Use its POM/module metadata when
 substituting it into Safari26; do not install the AAR as a bare file dependency.
-This baseline does not provide the later Safari fingerprinting patches.
+The ordered patch set and its digest are recorded in provenance.
+
+The parity branch restores stock capabilities removed by 0002. Patch 0003
+retains privacy defaults through reversible EME, integrated-authentication and
+location prefs while restoring explicit Java API operations. Patch 0004 restores
+the upstream PDF viewer's document URL and bundled resource handling. Native
+configure clears the build-time signing requirement so GeckoView's existing
+signature preference can control add-on installation.
+
+Packaging uses Mozilla's `mach package-multi-locale` with all 98 Android locales
+plus en-US, from unified localization revision
+`4e2b4346c9a73901a291c3ed1b9b85172e7d0f17`. The checkout is retained and verified
+before every compile slot. Publication preserves `MOZ_CHROME_MULTILOCALE` to
+avoid regenerating an en-US-only omni. A shared `MOZ_BUILD_DATE` identifies this
+source family; Actions records actual execution times. ARM64 retains its matching
+PGO profile; other ABIs use cross-language LTO without that ARM64-specific profile.
+Per-ABI publications still require cross-architecture comparison and a canonical
+fat-AAR assembly before replacing the stock multi-architecture dependency.
 
 Checkpoints retain source (including shallow Git metadata), objdir, Mozilla
 toolchains, Cargo/Rust state and Gradle caches at identical absolute paths.

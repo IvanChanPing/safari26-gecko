@@ -170,6 +170,9 @@ class CheckpointTests(unittest.TestCase):
     def test_budget_preserves_phase_for_next_slot(self):
         with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
             root = Path(tmp)
+            locales = root / "src/mobile/android/locales/all-locales"
+            locales.parent.mkdir(parents=True)
+            locales.write_text("fr\nde\n")
             ident = {"pin": "exact"}
             ci.save(root / "progress.json", {"identity": ident, "phase": 0, "status": "running"})
             ci.save(root / "job.json", {"start_epoch": ci.time.time()})
@@ -206,6 +209,9 @@ class CheckpointTests(unittest.TestCase):
     def test_failure_does_not_advance_phase(self):
         with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
             root = Path(tmp)
+            locales = root / "src/mobile/android/locales/all-locales"
+            locales.parent.mkdir(parents=True)
+            locales.write_text("fr\nde\n")
             ident = {"pin": "exact"}
             ci.save(root / "progress.json", {"identity": ident, "phase": 0, "status": "running"})
             ci.save(root / "job.json", {"start_epoch": ci.time.time()})
@@ -239,6 +245,55 @@ class CheckpointTests(unittest.TestCase):
         upload = [s for s in steps if s.get("uses") == "actions/upload-artifact@v4"]
         self.assertEqual(len(upload), 7)
         self.assertTrue(all("overwrite" not in s["with"] for s in upload))
+
+    def test_selected_abi_controls_native_and_rust_targets(self):
+        # Purpose: reject accidental ARM64-only output after broadening dispatch.
+        # Invocation: local unit suite; contract: no compiler or network runs.
+        # Verification: each architecture's environment and Rust provisioning args.
+        for abi, targets in ci.ABI_TARGETS.items():
+            with self.subTest(abi=abi), tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+                root = Path(tmp)
+                java = root / "state/jdk/test/bin/java"
+                java.parent.mkdir(parents=True)
+                java.touch()
+                with mock.patch.object(ci, "ABI", abi), mock.patch.object(ci, "ROOT", root), \
+                        mock.patch.object(ci.Path, "home", return_value=root / "home"), \
+                        mock.patch.dict(os.environ), mock.patch.object(ci, "checked") as run, \
+                        mock.patch.object(ci, "verify_lto_toolchains"):
+                    ci.environment()
+                    self.assertEqual(os.environ["GV_TARGET"], targets[0])
+                    self.assertEqual(os.environ["GV_USE_PGO"], "1" if abi == "arm64-v8a" else "0")
+                    self.assertEqual(os.environ["MOZ_BUILD_DATE"], ci.BUILD_DATE)
+                    ci.bootstrap()
+                    self.assertIn(targets[1], run.call_args_list[1].args[1])
+
+    def test_multilocale_phase_preserves_locales_for_publication(self):
+        # Purpose: prevent Gradle publication from regenerating an en-US-only omni.
+        # Invocation: local unit suite. Contract: exercise real phase orchestration
+        # with mocked native commands; verify the canonical package arguments/env.
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            locales = root / "src/mobile/android/locales/all-locales"
+            locales.parent.mkdir(parents=True)
+            locales.write_text("fr\nde\n")
+            ci.save(root / "progress.json", {"identity": {}, "phase": 1, "status": "running"})
+            ci.save(root / "job.json", {"start_epoch": ci.time.time()})
+            calls = []
+            def execute(name, args, *unused, **kwargs):
+                calls.append((name, args, os.environ.get("MOZ_CHROME_MULTILOCALE"),
+                              os.environ.get("MOZ_AUTOMATION")))
+                return 0, None
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "REPORT", root), \
+                    mock.patch.object(ci, "identity", return_value={}), mock.patch.dict(os.environ), \
+                    mock.patch.object(ci, "environment"), mock.patch.object(ci, "bootstrap"), \
+                    mock.patch.object(ci, "verify_source"), mock.patch.object(ci, "add_swap"), \
+                    mock.patch.object(ci, "collect_output"), mock.patch.object(ci, "output"), \
+                    mock.patch.object(ci, "run", side_effect=execute):
+                ci.continue_build()
+            self.assertEqual(calls[0], ("package", ["./mach", "package-multi-locale", "--locales",
+                                                    "en-US", "fr", "de"], "de fr", "1"))
+            self.assertEqual(calls[1][0], "publish")
+            self.assertEqual(calls[1][2:], ("de fr", "1"))
 
 
 if __name__ == "__main__":

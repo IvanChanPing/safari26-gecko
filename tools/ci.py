@@ -32,6 +32,22 @@ TREE = "2495f811483ce8b540cf5bdda1f170dfc8b12530"
 # taskcluster/kinds/toolchain/rust.yml at GIT: linux64-rust-android-1.95.
 # Rust 1.95.0 uses LLVM 22, matching this revision's bootstrapped clang.
 RUST_VERSION = "1.95.0"
+# Purpose: restore all stock Android architectures without mixing native code.
+# Invocation: workflow_dispatch ABI; contract: configure and Rust triples are
+# paired, ARM64 alone uses its matching PGO profile. Verification: ABI unit cases.
+ABI_TARGETS = {
+    "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
+    "armeabi-v7a": ("arm-linux-androideabi", "armv7-linux-androideabi"),
+    "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
+}
+ABI = os.environ.get("GV_ABI", "arm64-v8a")
+if ABI not in ABI_TARGETS:
+    raise ValueError("Unsupported GV_ABI: " + ABI)
+L10N_GIT = "4e2b4346c9a73901a291c3ed1b9b85172e7d0f17"
+# A shared source-family identifier makes independently built AARs comparable;
+# actual execution times remain in Actions receipts. Mozilla write_buildid reads
+# this exact 14-digit environment value before its first Android build.
+BUILD_DATE = "20261211162500"
 ROOT = Path(os.environ.get("GV_ROOT", "/home/runner/gv"))
 WORK = Path(os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[1]))
 TEMP = Path(os.environ.get("RUNNER_TEMP", WORK / ".validation"))
@@ -218,13 +234,19 @@ def output(**values):
 
 
 def identity():
+    """Purpose: bind retained work to one ABI/source/configuration generation.
+    Invocation: checkpoint, resume and publication. Contract: include localization
+    revision, common build ID and ABI-specific profile identity; never reuse an
+    incompatible checkpoint. Verification: manifest and per-ABI unit cases.
+    """
     return {"schema": 1, "hg": HG, "git": GIT, "tree": TREE,
-            "abi": "arm64-v8a", "root": str(ROOT),
+            "abi": ABI, "root": str(ROOT), "l10n_git": L10N_GIT,
+            "build_date": BUILD_DATE,
             "mozconfig_sha256": digest(WORK / "mozconfig"),
             "driver_sha256": digest(Path(__file__)),
             "workflow_sha256": digest(WORK / ".github/workflows/geckoview.yml"),
             "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest(),
-            "pgo_sha256": PGO_SHA256}
+            "pgo_sha256": PGO_SHA256 if ABI == "arm64-v8a" else None}
 
 
 def patch_files():
@@ -286,7 +308,9 @@ def environment():
     """Purpose: direct supported tool state paths into the retained tree.
     Invocation: before mach in each stage. Contract: HOME unchanged; bootstrap's
     ~/.gradle JDK registry is copied to GRADLE_USER_HOME after bootstrap. Native
-    tools own their cache formats. Verification: configure/task discovery remotely.
+    tools own their cache formats. ABI selects configure/Rust targets and only
+    ARM64 enables its PGO profile. A common build ID spans the source family.
+    Verification: ABI environment unit cases and remote configure receipts.
     """
     os.environ.update(MOZBUILD_STATE_PATH=str(ROOT / "state"),
                       MOZCONFIG=str(ROOT / "mozconfig"),
@@ -294,6 +318,9 @@ def environment():
                       GRADLE_USER_HOME=str(ROOT / "gradle"), XDG_CACHE_HOME=str(ROOT / "cache"),
                       CARGO_BUILD_JOBS="2", MACH_TELEMETRY_NO_SUBMIT="1",
                       MACH_NO_TERMINAL_FOOTER="1")
+    os.environ.update(GV_TARGET=ABI_TARGETS[ABI][0],
+                      GV_USE_PGO="1" if ABI == "arm64-v8a" else "0",
+                      MOZ_BUILD_DATE=BUILD_DATE)
     # Run 48552396767: mozboot ensure_rust_modern found the runner's preinstalled ~/.cargo/bin/rustup on PATH, which
     # read the empty RUSTUP_HOME above ("no default is configured") and failed on `component add rustfmt`. Hide it so
     # mozboot takes its own install_rust route into the retained CARGO_HOME/RUSTUP_HOME.
@@ -315,7 +342,8 @@ def bootstrap():
     retained tool downloads; refresh system prerequisites through Mozilla; select
     its JDK and preserve its registry in the retained Gradle home. After Mozilla
     installs rustup with floating stable, install/select its exact Android Rust
-    release and reject cross-LTO LLVM mismatches before configure or compilation.
+    release with the selected ABI's standard library and reject cross-LTO LLVM
+    mismatches before configure or compilation.
     Verification: mocked provisioning/order tests and remote version receipts;
     pinned source read; real configure/Gradle discovery is a remote admission gate.
     """
@@ -324,7 +352,7 @@ def bootstrap():
             2400, ROOT / "src")
     checked("rust-pin", [str(ROOT / "cargo/bin/rustup"), "toolchain", "install",
                          RUST_VERSION, "--profile", "minimal", "--component", "rustfmt",
-                         "--target", "aarch64-linux-android", "--no-self-update"],
+                         "--target", ABI_TARGETS[ABI][1], "--no-self-update"],
             600, ROOT / "src")
     os.environ["RUSTUP_TOOLCHAIN"] = RUST_VERSION
     verify_lto_toolchains()
@@ -372,7 +400,8 @@ def verify_lto_toolchains():
 def verify_source():
     """Purpose: enforce unchanged pinned engine inputs before expensive work.
     Invocation: after bootstrap in preflight/continuation. Contract: exact HEAD,
-    tree and external mozconfig digest; fail on source diff. Verification:
+    tree, external mozconfig digest and clean pinned localization checkout;
+    fail on unexpected source diff. Verification:
     authoritative Lando/Git metadata read; runner commands assert live state.
     """
     # Clean tree before patching; afterwards the tree must differ from HEAD by exactly the recorded patch diff.
@@ -385,13 +414,20 @@ def verify_source():
     tree = subprocess.check_output(["git", "-C", str(ROOT / "src"), "rev-parse", "HEAD^{tree}"], text=True).strip()
     if (head, tree) != (GIT, TREE) or digest(ROOT / "mozconfig") != digest(WORK / "mozconfig"):
         raise ValueError("Source/configuration identity changed")
+    l10n_head = subprocess.check_output(
+        ["git", "-C", str(ROOT / "l10n"), "rev-parse", "HEAD"], text=True).strip()
+    l10n_dirty = subprocess.check_output(
+        ["git", "-C", str(ROOT / "l10n"), "status", "--porcelain"], text=True)
+    if l10n_head != L10N_GIT or l10n_dirty:
+        raise ValueError("Localization checkout differs from the pinned revision")
 
 
 def prepare():
     """Purpose: short full feasibility gate before native compilation.
     Invocation: preflight job only. Contract: verify official hg/Git mapping,
     shallow-fetch exact commit, bootstrap non-artifact Android, configure and
-    apply the Safari26 engine patches (gecko-patches/). The publication task is
+    pin the unified localization checkout and apply the Safari26 engine patches
+    (gecko-patches/). Only ARM64 fetches its architecture-specific PGO. The publication task is
     not listed here: `mach gradle` needs obj/buildid.h from a full build (run
     48593177422), so the publish phase itself reports a missing task.
     Verification: remote checkpoint publication gates every compile job.
@@ -405,17 +441,24 @@ def prepare():
     shutil.copyfile(WORK / "mozconfig", ROOT / "mozconfig")
     checked("source", ["bash", "-euc", 'git init "$GV_ROOT/src"; git -C "$GV_ROOT/src" remote add origin https://github.com/mozilla-firefox/firefox.git; git -C "$GV_ROOT/src" fetch --depth=1 origin ' + GIT + '; git -C "$GV_ROOT/src" checkout --detach FETCH_HEAD'], 1800)
     environment()
+    # Purpose: retain the unified localization source with the same checkpoint
+    # ownership as native objects. No floating pull or stock-omni transplant.
+    checked("l10n-source", ["bash", "-euc",
+            'git init "$GV_ROOT/l10n"; git -C "$GV_ROOT/l10n" remote add origin https://github.com/mozilla-l10n/firefox-l10n.git; '
+            'git -C "$GV_ROOT/l10n" fetch --depth=1 origin ' + L10N_GIT +
+            '; git -C "$GV_ROOT/l10n" checkout --detach FETCH_HEAD'], 1800)
     bootstrap()
     verify_source()
-    pgo = ROOT / "pgo"
-    pgo.mkdir(exist_ok=True)
-    checked("pgo-fetch", ["curl", "-fsSL", "--retry", "3", "-o", str(pgo / "profdata.tar.xz"), PGO_URL], 600)
-    if digest(pgo / "profdata.tar.xz") != PGO_SHA256:
-        raise ValueError("Mozilla PGO profile digest mismatch")
-    checked("pgo-extract", ["tar", "-xJf", str(pgo / "profdata.tar.xz"), "-C", str(pgo)], 600)
-    for name in ("merged.profdata", "en-US.log"):
-        if not (pgo / name).is_file():
-            raise RuntimeError("PGO profile archive lacks " + name)
+    if ABI == "arm64-v8a":
+        pgo = ROOT / "pgo"
+        pgo.mkdir(exist_ok=True)
+        checked("pgo-fetch", ["curl", "-fsSL", "--retry", "3", "-o", str(pgo / "profdata.tar.xz"), PGO_URL], 600)
+        if digest(pgo / "profdata.tar.xz") != PGO_SHA256:
+            raise ValueError("Mozilla PGO profile digest mismatch")
+        checked("pgo-extract", ["tar", "-xJf", str(pgo / "profdata.tar.xz"), "-C", str(pgo)], 600)
+        for name in ("merged.profdata", "en-US.log"):
+            if not (pgo / name).is_file():
+                raise RuntimeError("PGO profile archive lacks " + name)
     for patch in patch_files():
         checked("patch-" + patch.stem, ["git", "-C", str(ROOT / "src"), "apply", "-p1", str(patch)], 60)
     (ROOT / "patched-diff.sha256").write_text(hashlib.sha256(subprocess.check_output(["git", "-C", str(ROOT / "src"), "diff", "HEAD"])).hexdigest())
@@ -444,7 +487,9 @@ def continue_build():
     """Purpose: resume the earliest unfinished canonical build/package/publication.
     Invocation: each compile slot. Contract: absolute 270-minute job deadline;
     only command success advances a phase; capacity/errors stop the chain after
-    checkpoint. No clean, clobber or state deletion. Verification: phase tests.
+    checkpoint. Package all Android locales via Mozilla's command and preserve
+    them during publication; automation prevents floating localization pulls.
+    No clean, clobber or state deletion. Verification: phase and locale tests.
     """
     environment()
     bootstrap()
@@ -454,7 +499,9 @@ def continue_build():
     if progress["identity"] != identity():
         raise ValueError("Restored progress identity mismatch")
     start = json.loads((REPORT / "job.json").read_text())["start_epoch"]
-    phases = [("build", ["./mach", "build"]), ("package", ["./mach", "package"]),
+    locales = (ROOT / "src/mobile/android/locales/all-locales").read_text().split()
+    phases = [("build", ["./mach", "build"]),
+              ("package", ["./mach", "package-multi-locale", "--locales", "en-US", *locales]),
               ("publish", ["./mach", "gradle", PUBLICATION])]
     for index, (name, args) in enumerate(phases):
         if progress["phase"] > index:
@@ -462,6 +509,11 @@ def continue_build():
         remaining = start + 270 * 60 - time.time()
         if remaining <= 60:
             break
+        if index >= 1:
+            # Canonical package_l10n/ensure_l10n_central contract: automation
+            # consumes the verified checkout; publication must not strip locales.
+            os.environ.update(MOZ_AUTOMATION="1", MOZ_CHROME_MULTILOCALE=" ".join(sorted(locales)),
+                              GRADLE_INVOKED_WITHIN_MACH_BUILD="1")
         rc, stop = run(name, args, remaining, ROOT / "src", guard=True)
         if stop == "budget":
             break
@@ -480,7 +532,7 @@ def continue_build():
 def collect_output():
     """Purpose: retain the canonical complete Maven module and validate its ABI.
     Invocation: only after successful publication. Contract: require AAR/POM,
-    valid zip and libxul for arm64 only; retain transitive metadata unchanged.
+    valid zip and libxul for the selected ABI only; retain metadata unchanged.
     Verification: real archive inspection runs on GitHub, not claimed locally.
     """
     repo = ROOT / "obj/gradle/maven"
@@ -492,9 +544,9 @@ def collect_output():
             if archive.testzip() is not None:
                 raise ValueError("Corrupt AAR")
             libs = [n for n in archive.namelist() if n.startswith("jni/") and n.endswith(".so")]
-            if not any(n == "jni/arm64-v8a/libxul.so" for n in libs):
-                raise ValueError("AAR lacks native arm64 libxul")
-            if any(not n.startswith("jni/arm64-v8a/") for n in libs):
+            if not any(n == f"jni/{ABI}/libxul.so" for n in libs):
+                raise ValueError("AAR lacks native " + ABI + " libxul")
+            if any(not n.startswith(f"jni/{ABI}/") for n in libs):
                 raise ValueError("AAR contains another ABI")
     target = ROOT / "output"
     target.mkdir(exist_ok=True)

@@ -1,0 +1,46 @@
+# Purpose: restore stock PDF document loading and bundled font/image resources.
+# 2026-12-11 16:55 — parity audit: 0002 replaced the caller URL with a placeholder
+# and standard-font data with a CMap path, and disabled upstream decoder paths.
+# Invocation: applied after 0003 by the native CI driver.
+# Contract: exact upstream viewer owners; retain normal PDF.js preferences and
+# GeckoView document principal/content policy instead of an unconditional CSP.
+# Verification: both restored owners byte-match pinned upstream 28eab01; actual
+# rendering/font/form checks run against CI-built isolated APKs.
+--- a/toolkit/components/pdfjs/content/web/viewer-geckoview.html
++++ b/toolkit/components/pdfjs/content/web/viewer-geckoview.html
+@@ -23,7 +23,6 @@
+ <html dir="ltr" mozdisallowselectionprint>
+   <head>
+     <meta charset="utf-8" />
+-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'; connect-src 'self'; img-src blob: 'self'; script-src 'self'; style-src 'self'; base-uri 'none'" />
+     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+     <title>PDF.js viewer</title>
+ 
+--- a/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs
++++ b/toolkit/components/pdfjs/content/web/viewer-geckoview.mjs
+@@ -11643,24 +11643,13 @@
+     }
+     const workerParams = AppOptions.getAll(OptionKind.WORKER);
+     Object.assign(GlobalWorkerOptions, workerParams);
+-    GlobalWorkerOptions.workerSrc = "resource://pdf.js/build/pdf.worker.mjs";
+     if (args.data && isPdfFile(args.filename)) {
+       this._contentDispositionFilename = args.filename;
+     }
+     const apiParams = AppOptions.getAll(OptionKind.API);
+     const loadingTask = getDocument({
+       ...apiParams,
+-      ...args,
+-      cMapPacked: true,
+-      cMapUrl: "resource://pdf.js/web/cmaps/",
+-      iccUrl: "resource://pdf.js/web/iccs/",
+-      isEvalSupported: false,
+-      standardFontDataUrl: "resource://pdf.js/web/cmaps/",
+-      url: "resource://pdf.js/placeholder.pdf",
+-      useSystemFonts: false,
+-      useWasm: false,
+-      useWorkerFetch: false,
+-      wasmUrl: "resource://pdf.js/web/wasm/"
++      ...args
+     });
+     this.pdfLoadingTask = loadingTask;
+     loadingTask.onPassword = (updateCallback, reason) => {

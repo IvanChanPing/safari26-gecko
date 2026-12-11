@@ -4,18 +4,26 @@
 # gecko-patches/ are applied after the clean-source check, digests in checkpoint identity)
 # capacity or automatic dispatch. Twelve slots = at most 54 hours build-window
 # time, well below 35 days. Failed handoffs stop; later completed slots skip.
-# Verification: local YAML/chain tests; no remote run dispatched by Codex.
+# Verification: local YAML/chain tests; actual compilation is dispatched in CI.
+# ABI dispatches have independent immutable checkpoint chains and output names.
 name: GeckoView baseline
 on:
   workflow_dispatch:
+    inputs:
+      abi:
+        description: Native ABI to build from the same source and patch set
+        type: choice
+        default: arm64-v8a
+        options: [arm64-v8a, armeabi-v7a, x86_64]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: geckoview-baseline
+  group: geckoview-baseline-${{ inputs.abi || 'arm64-v8a' }}
   cancel-in-progress: false
 env:
   GV_ROOT: /home/runner/gv
+  GV_ABI: ${{ inputs.abi || 'arm64-v8a' }}
 jobs:
   preflight:
     runs-on: ubuntu-24.04
@@ -68,7 +76,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: geckoview-arm64-a${{ github.run_attempt }}
+          name: geckoview-${{ env.GV_ABI }}-a${{ github.run_attempt }}
           path: /home/runner/gv/output/
           if-no-files-found: error
           retention-days: 90
