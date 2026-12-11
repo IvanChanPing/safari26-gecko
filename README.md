@@ -62,9 +62,9 @@ Cleanup capacity is **measured, not promised**. Preflight requires Mozilla's
 capacity guard stops if space approaches the current uncompressed tree size
 plus 3 GiB; this preserves room to checkpoint. Disk exhaustion cannot be solved
 by moving the same tree to another identical runner. Two compiler workers,
-disabled LTO/debug symbols and a 2 GiB Gradle heap reduce memory pressure; a
+disabled debug symbols and a 2 GiB Gradle heap reduce memory pressure; a
 single compiler/linker process can still exhaust 16 GB. Existing swap is
-measured; the workflow does not trade snapshot capacity for a large swap file.
+measured; each compile slot provisions 16 GiB swap outside the checkpoint tree.
 Runner loss, manual cancellation, service failures, slow transfer, disk growth,
 OOM and a single translation/link unit longer than the build window remain
 failure modes. A previously completed checkpoint survives a later job failure.
@@ -85,6 +85,23 @@ patches after a separate review, with patch digests included in checkpoint
 identity. Since 2026-12-10 the workflow applies `gecko-patches/*.patch` (in name order) right after the clean-source check; their digest is part of the checkpoint identity. 0001: Strongest's spoofed screen size includes the dynamic toolbar, so screen.height is never smaller than innerHeight. Optimisation (2026-12-10): like Mozilla's shippable builds, cross-language thin LTO + PGO using Mozilla's own profile for this revision (tools/ci.py PGO_URL/PGO_SHA256); each compile slot adds 16 GiB swap beside the tree for the LTO link. 0002 (2026-12-10): privacy hardening ported from Tor Browser/Mullvad Base Browser and IronFox (list and sources in the patch header). tools/ci.py clears the runner's ANDROID_* variables, which point at the SDK that cleanup deletes (run 48621717109 build01 re-unzipped the NDK on resume and failed).
 
 ## Local checks
+
+Cross-language LTO and PGO remain enabled. Rust is pinned to **1.95.0**, the
+`linux64-rust-android-1.95` toolchain (alias `linux64-rust-android`) in
+[Mozilla's exact-revision toolchain definition](https://github.com/mozilla-firefox/firefox/blob/28eab01ab96ba4885f9f693a946bf027b7d15658/taskcluster/kinds/toolchain/rust.yml).
+[Rust 1.95 release notes](https://github.com/rust-lang/rust/blob/1.95.0/RELEASES.md)
+record the update to LLVM 22. Mozilla bootstrap otherwise installs floating
+`stable`; run 48627493086 reached Rust 1.100.1/LLVM 23 and failed linking against
+clang/LLVM 22. After bootstrap, both preflight and resumed jobs install the pin
+with Android std and rustfmt, then select it through `RUSTUP_TOOLCHAIN`.
+Before configure/compile, `rustc -vV` and the retained Mozilla
+`state/clang/bin/clang --version` must report equal LLVM majors and the expected
+Rust release. Missing tools or unparseable versions fail immediately; raw
+versions are retained in `lto-toolchains.json` in the measurements artifact.
+The guard runs version commands only, with a 30-second timeout per command.
+
+`python3 -m pytest tests` runs the full local suite, including toolchain pinning
+and early rejection of incompatible LLVM versions.
 
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v` checks the
 checkpoint identity, hash rejection, source/configuration contract and chain.

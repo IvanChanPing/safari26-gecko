@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,9 @@ import zipfile
 HG = "9fa68de01c402c443a7c85fd9b4d5f6ca3405a07"
 GIT = "28eab01ab96ba4885f9f693a946bf027b7d15658"
 TREE = "2495f811483ce8b540cf5bdda1f170dfc8b12530"
+# taskcluster/kinds/toolchain/rust.yml at GIT: linux64-rust-android-1.95.
+# Rust 1.95.0 uses LLVM 22, matching this revision's bootstrapped clang.
+RUST_VERSION = "1.95.0"
 ROOT = Path(os.environ.get("GV_ROOT", "/home/runner/gv"))
 WORK = Path(os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[1]))
 TEMP = Path(os.environ.get("RUNNER_TEMP", WORK / ".validation"))
@@ -309,12 +313,21 @@ def bootstrap():
     """Purpose: provision the pinned native Android toolchain on each fresh VM.
     Invocation: prepare/continue before configure or compile. Contract: reuse
     retained tool downloads; refresh system prerequisites through Mozilla; select
-    its JDK and preserve its registry in the retained Gradle home. Verification:
+    its JDK and preserve its registry in the retained Gradle home. After Mozilla
+    installs rustup with floating stable, install/select its exact Android Rust
+    release and reject cross-LTO LLVM mismatches before configure or compilation.
+    Verification: mocked provisioning/order tests and remote version receipts;
     pinned source read; real configure/Gradle discovery is a remote admission gate.
     """
     checked("bootstrap", ["./mach", "--no-interactive", "bootstrap",
                            "--application-choice=GeckoView/Firefox for Android", "--no-agentic-tools"],
             2400, ROOT / "src")
+    checked("rust-pin", [str(ROOT / "cargo/bin/rustup"), "toolchain", "install",
+                         RUST_VERSION, "--profile", "minimal", "--component", "rustfmt",
+                         "--target", "aarch64-linux-android", "--no-self-update"],
+            600, ROOT / "src")
+    os.environ["RUSTUP_TOOLCHAIN"] = RUST_VERSION
+    verify_lto_toolchains()
     jdks = list((ROOT / "state/jdk").glob("*/bin/java"))
     if len(jdks) != 1:
         raise RuntimeError("Bootstrap did not provide exactly one retained JDK")
@@ -326,6 +339,34 @@ def bootstrap():
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(original + "\norg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\norg.gradle.workers.max=2\norg.gradle.daemon=false\n")
     checked("java", [str(jdks[0]), "-version"], 30)
+
+
+def verify_lto_toolchains():
+    """Purpose: reject incompatible Rust bitcode before an expensive cross-LTO link.
+    Invocation: bootstrap(), in preflight and every resumed compile slot.
+    Contract: inspect retained rustup proxy and Mozilla clang, never system clang;
+    commands have 30-second limits. Save raw versions in uploaded measurements;
+    missing tools, malformed output, wrong Rust release or unequal LLVM majors
+    stop the job. No downgrade of LTO/PGO and no checkpoint deletion.
+    Verification: matching, mismatching, malformed and command-failure unit tests.
+    """
+    versions = {}
+    for name, args in (("rust", [str(ROOT / "cargo/bin/rustc"), "-vV"]),
+                       ("clang", [str(ROOT / "state/clang/bin/clang"), "--version"])):
+        result = subprocess.run(args, cwd=ROOT / "src", text=True,
+                                capture_output=True, timeout=30, check=True)
+        versions[name] = result.stdout
+        print(result.stdout, flush=True)
+    save(REPORT / "lto-toolchains.json", versions)
+    rust = re.search(r"^LLVM version: (\d+)\.", versions["rust"], re.MULTILINE)
+    clang = re.search(r"\bclang version (\d+)\.", versions["clang"])
+    release = re.search(r"^release: (\S+)$", versions["rust"], re.MULTILINE)
+    if not rust or not clang or not release:
+        raise RuntimeError("Cannot parse Rust/clang versions for cross-language LTO")
+    if release[1] != RUST_VERSION:
+        raise RuntimeError(f"Expected Rust {RUST_VERSION}, found {release[1]}")
+    if int(rust[1]) != int(clang[1]):
+        raise RuntimeError(f"Cross-language LTO LLVM mismatch: Rust LLVM {rust[1]} != clang LLVM {clang[1]}")
 
 
 def verify_source():

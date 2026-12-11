@@ -22,6 +22,65 @@ spec.loader.exec_module(ci)
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_bootstrap_pins_rust_before_version_gate(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            java = root / "state/jdk/test/bin/java"
+            java.parent.mkdir(parents=True)
+            java.touch()
+            calls = []
+            with mock.patch.object(ci, "ROOT", root), \
+                    mock.patch.object(ci.Path, "home", return_value=root / "home"), \
+                    mock.patch.dict(os.environ), \
+                    mock.patch.object(ci, "checked", side_effect=lambda *a: calls.append(a)), \
+                    mock.patch.object(ci, "verify_lto_toolchains",
+                                      side_effect=lambda: calls.append(("gate", os.environ["RUSTUP_TOOLCHAIN"]))):
+                ci.bootstrap()
+            self.assertEqual([a[0] for a in calls], ["bootstrap", "rust-pin", "gate", "java"])
+            self.assertEqual(calls[1][1], [str(root / "cargo/bin/rustup"), "toolchain", "install",
+                                         "1.95.0", "--profile", "minimal", "--component", "rustfmt",
+                                         "--target", "aarch64-linux-android", "--no-self-update"])
+            self.assertEqual(calls[2][1], "1.95.0")
+
+    def test_lto_toolchain_gate(self):
+        cases = [
+            ("1.95.0", "22.1.2", "clang version 22.1.8", None),
+            ("1.95.0", "23.1.5", "clang version 22.1.8", "LLVM mismatch"),
+            ("1.95.0", "21.1.0", "clang version 22.1.8", "LLVM mismatch"),
+            ("1.100.1", "22.1.8", "clang version 22.1.8", "Expected Rust"),
+            ("1.95.0", "invalid", "clang version 22.1.8", "Cannot parse"),
+            ("1.95.0", "22.1.8", "unknown compiler", "Cannot parse"),
+        ]
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            root = Path(tmp)
+            for release, llvm, clang, error in cases:
+                with self.subTest(release=release, llvm=llvm, clang=clang):
+                    rust = f"rustc {release}\nrelease: {release}\nLLVM version: {llvm}\n"
+                    with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "REPORT", root), \
+                            mock.patch.object(ci.subprocess, "run", side_effect=[
+                                subprocess.CompletedProcess([], 0, rust),
+                                subprocess.CompletedProcess([], 0, clang)]) as run:
+                        if error:
+                            with self.assertRaisesRegex(RuntimeError, error):
+                                ci.verify_lto_toolchains()
+                        else:
+                            ci.verify_lto_toolchains()
+                        self.assertEqual(run.call_args_list, [
+                            mock.call([str(root / "cargo/bin/rustc"), "-vV"], cwd=root / "src",
+                                      text=True, capture_output=True, timeout=30, check=True),
+                            mock.call([str(root / "state/clang/bin/clang"), "--version"], cwd=root / "src",
+                                      text=True, capture_output=True, timeout=30, check=True)])
+                    self.assertEqual(json.loads((root / "lto-toolchains.json").read_text()),
+                                     {"rust": rust, "clang": clang})
+
+    def test_lto_gate_propagates_missing_failed_and_timed_out_tools(self):
+        for error in (FileNotFoundError("rustc"), subprocess.CalledProcessError(1, "rustc"),
+                      subprocess.TimeoutExpired("rustc", 30)):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(ci.subprocess, "run", side_effect=error):
+                with self.assertRaises(type(error)):
+                    ci.verify_lto_toolchains()
+
     def test_environment_clears_runner_android_paths(self):
         # Run 48621717109: a stale runner ANDROID_NDK_HOME made mozboot re-unzip the NDK on resume.
         stale = {name: "/usr/local/lib/android/gone" for name in ci.RUNNER_ANDROID_VARS}
