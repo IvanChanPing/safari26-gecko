@@ -5,3 +5,5 @@
 - 2026-12-11 16:58 Restore three-ABI build dispatch, pinned Android multilocale packaging and upstream PDF viewer source; retain ARM64-specific PGO and publication locale environment. Native compilation and runtime acceptance remain pending.
 
 - 2026-12-11 17:02 Restore networking capability source and reversible Android network-ID privacy preference; retain upstream NSS OCSP fallback and shared helpers. Native compilation and runtime acceptance remain pending.
+
+- 2026-12-11 17:16 Correct ARMv7 Rust std provisioning to the pinned Thumb2 NEON configure target and independently assert ABI contracts; preserve engine patches and other ABI configurations. Native compilation and runtime acceptance remain pending.

@@ -250,7 +250,15 @@ class CheckpointTests(unittest.TestCase):
         # Purpose: reject accidental ARM64-only output after broadening dispatch.
         # Invocation: local unit suite; contract: no compiler or network runs.
         # Verification: each architecture's environment and Rust provisioning args.
-        for abi, targets in ci.ABI_TARGETS.items():
+        # External contract: pinned rust.configure prefers thumbv7neon when
+        # arm_target.thumb2 and NEON are enabled, as configure's E0463 confirmed.
+        expected = {
+            "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
+            "armeabi-v7a": ("arm-linux-androideabi", "thumbv7neon-linux-androideabi"),
+            "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
+        }
+        self.assertEqual(ci.ABI_TARGETS, expected)
+        for abi, targets in expected.items():
             with self.subTest(abi=abi), tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
                 root = Path(tmp)
                 java = root / "state/jdk/test/bin/java"

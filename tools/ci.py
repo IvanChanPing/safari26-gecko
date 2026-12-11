@@ -37,7 +37,8 @@ RUST_VERSION = "1.95.0"
 # paired, ARM64 alone uses its matching PGO profile. Verification: ABI unit cases.
 ABI_TARGETS = {
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
-    "armeabi-v7a": ("arm-linux-androideabi", "armv7-linux-androideabi"),
+    # rust.configure prefers Thumb2 + NEON for Gecko's Android ARMv7 settings.
+    "armeabi-v7a": ("arm-linux-androideabi", "thumbv7neon-linux-androideabi"),
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
 }
 ABI = os.environ.get("GV_ABI", "arm64-v8a")
