@@ -13,3 +13,5 @@
 - 2026-12-11 18:32 Preserve chrome-resource privacy defaults behind a reversible atomic preference, retaining upstream accessibility checks. Six-patch source round-trip passed; 21 tests passed and one snapshot test was capacity-guard blocked. Native acceptance remains pending.
 
 - 2026-12-11 18:54 Preserve stock opt-in Android defaults for privileged tooling and Rust login migration without changing user overrides or implementations. Seven-patch source round-trip passed; packaged and runtime acceptance remain pending.
+
+- 2026-12-11 19:00 Isolate native workflow concurrency by ABI/kind and source commit, preserving active older generations and serializing duplicate same-commit dispatches. Native patches remain unchanged.

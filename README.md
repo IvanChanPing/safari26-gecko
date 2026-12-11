@@ -17,7 +17,9 @@ default branch and opens **Actions → GeckoView baseline → Run workflow**.
 There is **only `workflow_dispatch`**; pushes never start a build. No secrets,
 paid runner or organization are required. Repository Actions policies must allow
 the official checkout/upload/download actions. Choose one ABI per dispatch;
-concurrency is isolated per ABI. Do not duplicate an active attempt for that ABI.
+concurrency is isolated per ABI and source commit. A corrected generation can
+start while an earlier generation finishes and retains its checkpoints. Do not
+duplicate an active attempt for the same ABI and commit.
 
 Preflight requires 12 GiB total and 8 GiB available RAM, cleans unused runner
 tools, prints `df` before/after, bootstraps the

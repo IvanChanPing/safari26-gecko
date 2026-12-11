@@ -45,7 +45,9 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: geckoview-baseline-${{ inputs.kind == 'fat' && 'fat' || inputs.abi || 'arm64-v8a' }}
+  # Different source generations own separate VMs/checkpoints; keep older work alive.
+  # Duplicate ABI/kind dispatches of the same commit remain serialized.
+  group: geckoview-baseline-${{ inputs.kind == 'fat' && 'fat' || inputs.abi || 'arm64-v8a' }}-${{ github.sha }}
   cancel-in-progress: false
 env:
   GV_ROOT: /home/runner/gv
