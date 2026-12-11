@@ -1,0 +1,396 @@
+Safari26 capability restoration (2026-12-11 16:25 UTC).
+Purpose: preserve stock capabilities behind reversible privacy defaults.
+Invocation: tools/ci.py applies this after 0001 and 0002.
+Contract: restore upstream Java provisioning, explicit crash submission, proxy helper,
+connectivity monitoring, preconnect, locale handling and network permission.
+EME defaults off; its app-approval gate remains on. NTLM/Negotiate default blocked
+but a mirrored pref restores them. GPS-only remains the startup default; setting
+geo.provider.safari26.gps-only=false restores all upstream location providers after restart.
+The ClearKey exception can be restored independently when EME is disabled.
+Verification: exact-source and patch round-trip checks; native compilation and UI/EME
+acceptance are CI-only. 0001 and the other 0002 hardening remain present.
+
+diff --git a/dom/media/eme/MediaKeySystemAccessManager.cpp b/dom/media/eme/MediaKeySystemAccessManager.cpp
+--- a/dom/media/eme/MediaKeySystemAccessManager.cpp
++++ b/dom/media/eme/MediaKeySystemAccessManager.cpp
+@@ -422,17 +422,23 @@
+     return;
+   }
+ 
+-  if (!StaticPrefs::media_eme_enabled()) {
+-//      !IsClearkeyKeySystem(aRequest->mKeySystem)) {
++  // Purpose: make the privacy choice reversible, including stock's ClearKey exception.
++  // Invocation: requestMediaKeySystemAccess, before CDM creation or provisioning.
++  // Contract: enabling EME retains app approval; disabling the extra ClearKey guard
++  // restores upstream ClearKey availability even while proprietary DRM is disabled.
++  // Verification: source checks here; native compilation and EME cases are CI-only.
++  if (!StaticPrefs::media_eme_enabled() &&
++      (StaticPrefs::media_eme_safari26_block_clearkey_when_disabled() ||
++       !IsClearkeyKeySystem(aRequest->mKeySystem))) {
+     // EME disabled by user, send notification to chrome so UI can inform user.
+-    // Clearkey is allowed even when EME is disabled because we want the pref
+-    // "media.eme.enabled" only taking effect on proprietary DRMs.
++    // The extra privacy guard defaults on. With it off, media.eme.enabled
++    // only controls proprietary DRMs, matching upstream's ClearKey exception.
+     // We don't show the notification if the pref is locked.
+     if (!Preferences::IsLocked("media.eme.enabled")) {
+       MediaKeySystemAccess::NotifyObservers(mWindow, aRequest->mKeySystem,
+                                             MediaKeySystemStatus::Api_disabled);
+     }
+-    aRequest->RejectPromiseWithNotSupportedError("The application embedding this user agent has blocked MediaKeySystemAccess"_ns);
++    aRequest->RejectPromiseWithNotSupportedError("EME has been preffed off"_ns);
+     aRequest->mDiagnostics.StoreMediaKeySystemAccess(
+         mWindow->GetExtantDoc(), aRequest->mKeySystem, false, __func__);
+     return;
+diff --git a/extensions/auth/nsHttpNegotiateAuth.cpp b/extensions/auth/nsHttpNegotiateAuth.cpp
+--- a/extensions/auth/nsHttpNegotiateAuth.cpp
++++ b/extensions/auth/nsHttpNegotiateAuth.cpp
+@@ -251,8 +251,13 @@
+                                        bool* identityInvalid) {
+   *identityInvalid = false;
+ 
+-  /* Always fail Negotiate auth for Tor Browser. We don't need it. */
+-  return NS_ERROR_ABORT;
++  // Purpose: block identifying integrated auth by default without deleting the protocol.
++  // Invocation: each server/proxy challenge; configurable in about:config.
++  // Contract: false restores the complete upstream challenge/continuation path below.
++  // Verification: generated-pref compilation and auth A/B cases run in CI.
++  if (mozilla::StaticPrefs::network_auth_safari26_block_integrated()) {
++    return NS_ERROR_ABORT;
++  }
+ 
+   if (*continuationState) {
+     nsCOMPtr<nsIAuthModule> existing = do_QueryInterface(*continuationState);
+diff --git a/mobile/android/app/geckoview-prefs.js b/mobile/android/app/geckoview-prefs.js
+--- a/mobile/android/app/geckoview-prefs.js
++++ b/mobile/android/app/geckoview-prefs.js
+@@ -387,3 +387,15 @@
+ pref("browser.ipProtection.enabled", true);
+ pref("browser.ipProtection.guardian.endpoint", "https://vpn.mozilla.org/");
+ pref("toolkit.ipProtection.android.authProvider", "fxa");
++
++// Purpose: replace deleted DRM provisioning with an explicit privacy default.
++// Invocation: profile initialization; media.eme.enabled is editable in about:config.
++// Contract: false rejects before CDM creation; true retains GeckoView's app/site approval.
++// Verification: source path checked; native compilation and EME A/B checks are CI-only.
++pref("media.eme.enabled", false);
++
++// Purpose: retain the GPS-only privacy choice without removing other location providers.
++// Invocation: nsAppShell reads this effective pref before PROFILE_READY.
++// Contract: false restores upstream provider selection after an app restart; permissions still apply.
++// Verification: source/JNI wiring checked; provider-mode runtime checks are CI-only.
++pref("geo.provider.safari26.gps-only", true);
+diff --git a/mobile/android/geckoview/src/main/AndroidManifest.xml b/mobile/android/geckoview/src/main/AndroidManifest.xml
+--- a/mobile/android/geckoview/src/main/AndroidManifest.xml
++++ b/mobile/android/geckoview/src/main/AndroidManifest.xml
+@@ -6,7 +6,7 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:tools="http://schemas.android.com/tools">
+ 
+-    <!-- <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/> -->
++    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+     <uses-permission android:name="android.permission.INTERNET"/>
+     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+@@ -171,6 +171,19 @@
+   private static volatile boolean locationHighAccuracyEnabled;
+   private static volatile boolean locationListeningRequested = false;
+   private static volatile boolean locationPaused = false;
++  private static volatile boolean locationGpsOnly = true;
++
++  /**
++   * Purpose: preserve full provider support behind the GPS-only privacy default.
++   * Invocation: nsAppShell reads geo.provider.safari26.gps-only at profile startup.
++   * Contract: latched before PROFILE_READY; changes apply after an app restart,
++   * so an active watch never mixes provider policies or retains a previous policy's listener.
++   * Verification: source checks here; native JNI compilation and provider cases are CI-only.
++   */
++  @WrapForJNI(calledFrom = "gecko")
++  private static void setLocationGpsOnly(final boolean value) {
++    locationGpsOnly = value;
++  }
+ 
+   // See also HardwareUtils.LOW_MEMORY_THRESHOLD_MB.
+   private static final int HIGH_MEMORY_DEVICE_THRESHOLD_MB = 768;
+@@ -292,7 +305,7 @@
+     final List<String> providers = lm.getAllProviders();
+ 
+     for (final String provider : providers) {
+-      if (provider != LocationManager.GPS_PROVIDER) {
++      if (locationGpsOnly && !LocationManager.GPS_PROVIDER.equals(provider)) {
+         continue;
+       }
+       final Location location = lm.getLastKnownLocation(provider);
+@@ -340,8 +353,8 @@
+       return true;
+     }
+ 
+-    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+-//        && !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
++    if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
++        && (locationGpsOnly || !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))) {
+       return false;
+     }
+ 
+@@ -360,7 +373,8 @@
+       criteria.setAccuracy(Criteria.ACCURACY_COARSE);
+     }
+ 
+-    final String provider = LocationManager.GPS_PROVIDER;
++    final String provider =
++        locationGpsOnly ? LocationManager.GPS_PROVIDER : lm.getBestProvider(criteria, true);
+     if (provider == null) {
+       return false;
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoThread.java
+@@ -767,7 +767,7 @@
+     // bother checking here if Gecko is actually loaded or not.
+     // Speculative connection depends on proxy settings,
+     // so the earliest it can happen is after profile is ready.
+-//    queueNativeCallUntil(State.PROFILE_READY, GeckoThread.class, "speculativeConnectNative", uri);
++    queueNativeCallUntil(State.PROFILE_READY, GeckoThread.class, "speculativeConnectNative", uri);
+   }
+ 
+   @UiThread
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoMediaDrmBridge.java
+@@ -548,7 +548,63 @@
+ 
+     @Override
+     public void run() {
+-      Log.i(LOGTAG, "This is Tor Browser. Skipping.");
++      if (mCancelled) {
++        return;
++      }
++      HttpURLConnection urlConnection = null;
++      BufferedReader in = null;
++      try {
++        final URI finalURI =
++            new URI(mURL + "&signedRequest=" + URLEncoder.encode(new String(mDrmRequest), "UTF-8"));
++        urlConnection = (HttpURLConnection) ProxySelector.openConnectionWithProxy(finalURI);
++        urlConnection.setRequestMethod("POST");
++        if (DEBUG) Log.d(LOGTAG, "Provisioning, posting url =" + finalURI.toString());
++
++        // Add data
++        urlConnection.setRequestProperty("Accept", "*/*");
++        urlConnection.setRequestProperty("User-Agent", getCDMUserAgent());
++        urlConnection.setRequestProperty("Content-Type", "application/json");
++
++        // Execute HTTP Post Request
++        urlConnection.connect();
++
++        final int responseCode = urlConnection.getResponseCode();
++        if (responseCode == HttpURLConnection.HTTP_OK) {
++          in = new BufferedReader(new InputStreamReader(urlConnection.getInputStream(), UTF_8));
++          String inputLine;
++          final StringBuffer response = new StringBuffer();
++
++          while ((inputLine = in.readLine()) != null) {
++            response.append(inputLine);
++          }
++          in.close();
++          mResponseBody = String.valueOf(response).getBytes(UTF_8);
++          if (DEBUG) Log.d(LOGTAG, "Provisioning, response received.");
++          if (mResponseBody != null) Log.d(LOGTAG, "response length=" + mResponseBody.length);
++        } else {
++          Log.d(LOGTAG, "Provisioning, server returned HTTP error code :" + responseCode);
++        }
++      } catch (final IOException e) {
++        Log.e(LOGTAG, "Got exception during posting provisioning request ...", e);
++      } catch (final URISyntaxException e) {
++        Log.e(LOGTAG, "Got exception during creating uri ...", e);
++      } finally {
++        if (urlConnection != null) {
++          urlConnection.disconnect();
++        }
++        try {
++          if (in != null) {
++            in.close();
++          }
++        } catch (final IOException e) {
++          Log.e(LOGTAG, "Exception during closing in ...", e);
++        }
++      }
++      synchronized (GeckoMediaDrmBridge.this) {
++        if (!mCancelled) {
++          onProvisionResponse(mPromiseId, mResponseBody);
++        }
++      }
+     }
+   }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/ProxySelector.java
+@@ -29,19 +29,16 @@
+ 
+ public class ProxySelector {
+   public static URLConnection openConnectionWithProxy(final URI uri) throws IOException {
+-    // tor-browser#42660: This should not be used: it cannot safely get tor configs so would be a
+-    // proxy bypass risk.
+-    throw new IOException("openConnectionWithProxy disabled by tb-42660");
+-    // final java.net.ProxySelector ps = java.net.ProxySelector.getDefault();
+-    // Proxy proxy = Proxy.NO_PROXY;
+-    // if (ps != null) {
+-    //   final List<Proxy> proxies = ps.select(uri);
+-    //   if (proxies != null && !proxies.isEmpty()) {
+-    //     proxy = proxies.get(0);
+-    //   }
+-    // }
+-    //
+-    // return uri.toURL().openConnection(proxy);
++    final java.net.ProxySelector ps = java.net.ProxySelector.getDefault();
++    Proxy proxy = Proxy.NO_PROXY;
++    if (ps != null) {
++      final List<Proxy> proxies = ps.select(uri);
++      if (proxies != null && !proxies.isEmpty()) {
++        proxy = proxies.get(0);
++      }
++    }
++
++    return uri.toURL().openConnection(proxy);
+   }
+ 
+   public ProxySelector() {}
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/CrashReporter.java
+@@ -158,11 +158,6 @@
+       @NonNull final File minidumpFile,
+       @NonNull final CrashAnnotations extras)
+       throws IOException, URISyntaxException {
+-    // tor-browser#42660: makeing a NOP
+-    if (true) {
+-      return GeckoResult.fromValue("0");
+-    }
+-
+     Log.d(LOGTAG, "Sending crash report: " + minidumpFile.getPath());
+ 
+     extras.sanitizeForReport();
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+@@ -43,7 +43,7 @@
+ import org.mozilla.gecko.EventDispatcher;
+ import org.mozilla.gecko.GeckoAppShell;
+ import org.mozilla.gecko.GeckoJavaSampler;
+-// import org.mozilla.gecko.GeckoNetworkManager;
++import org.mozilla.gecko.GeckoNetworkManager;
+ import org.mozilla.gecko.GeckoScreenChangeListener;
+ import org.mozilla.gecko.GeckoScreenOrientation;
+ import org.mozilla.gecko.GeckoScreenOrientation.ScreenOrientation;
+@@ -192,7 +192,7 @@
+       GeckoAppShell.resumeLocation();
+       // Monitor network status and send change notifications to Gecko
+       // while active.
+-//      GeckoNetworkManager.getInstance().start(GeckoAppShell.getApplicationContext());
++      GeckoNetworkManager.getInstance().start(GeckoAppShell.getApplicationContext());
+ 
+       // Set settings that may have changed between last app opening
+       ThreadUtils.postToBackgroundThread(
+@@ -221,7 +221,7 @@
+       // Pause listening for locations when in background
+       GeckoAppShell.pauseLocation();
+       // Stop monitoring network status while inactive.
+-//      GeckoNetworkManager.getInstance().stop();
++      GeckoNetworkManager.getInstance().stop();
+       GeckoThread.onPause();
+     }
+   }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+@@ -1569,12 +1569,7 @@
+       }
+     }
+ 
+-    // Safari26 (tor-browser#42562, Safari's single navigator language): send only the
+-    // primary language, so the OS's other languages and regions are not shown to every site.
+-    for (final String primary : locales.values()) {
+-      return primary;
+-    }
+-    return "";
++    return TextUtils.join(",", locales.values());
+   }
+ 
+   private static String[] getSystemLocalesForAcceptLanguage() {
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -12844,6 +12844,12 @@
+ #endif
+   mirror: always
+ 
++# Safari26 privacy choice: false restores stock's ClearKey exception when EME is off.
++- name: media.eme.safari26.block-clearkey-when-disabled
++  type: bool
++  value: true
++  mirror: always
++
+ # Do we need explicit approval from the application to allow access to EME?
+ # If true, Gecko will ask for permission before allowing MediaKeySystemAccess.
+ # At time of writing this is aimed at GeckoView, and setting this to true
+@@ -14968,6 +14974,12 @@
+ - name: network.auth.force-generic-ntlm-v1
+   type: RelaxedAtomicBool
+   value: false
++  mirror: always
++
++# Safari26 privacy choice: false restores the complete NTLM/Negotiate protocols.
++- name: network.auth.safari26.block-integrated
++  type: RelaxedAtomicBool
++  value: true
+   mirror: always
+ 
+ # Sub-resources HTTP-authentication:
+diff --git a/netwerk/protocol/http/nsHttpNTLMAuth.cpp b/netwerk/protocol/http/nsHttpNTLMAuth.cpp
+--- a/netwerk/protocol/http/nsHttpNTLMAuth.cpp
++++ b/netwerk/protocol/http/nsHttpNTLMAuth.cpp
+@@ -28,6 +28,7 @@
+ #include "mozilla/Maybe.h"
+ #include "mozilla/Mutex.h"
+ #include "mozilla/StaticPrefs_browser.h"
++#include "mozilla/StaticPrefs_network.h"
+ #include "mozilla/Tokenizer.h"
+ #include "mozilla/net/DNS.h"
+ #include "mozilla/net/HttpAuthUtils.h"
+@@ -194,8 +195,13 @@
+ 
+   *identityInvalid = false;
+ 
+-  /* Always fail Negotiate auth for Tor Browser. We don't need it. */
+-  return NS_ERROR_ABORT;
++  // Purpose: retain NTLM behind a privacy default instead of unconditionally removing it.
++  // Invocation: server/proxy challenges; about:config controls the mirrored preference.
++  // Contract: false continues through the unchanged upstream state and credential handling.
++  // Verification: generated-pref compilation and auth A/B cases run in CI.
++  if (StaticPrefs::network_auth_safari26_block_integrated()) {
++    return NS_ERROR_ABORT;
++  }
+ 
+   // Start a new auth sequence if the challenge is exactly "NTLM".
+   // If native NTLM auth apis are available and enabled through prefs,
+diff --git a/widget/android/nsAppShell.cpp b/widget/android/nsAppShell.cpp
+--- a/widget/android/nsAppShell.cpp
++++ b/widget/android/nsAppShell.cpp
+@@ -514,6 +514,14 @@
+     }
+   } else if (!strcmp(aTopic, "profile-after-change")) {
+     if (jni::IsAvailable()) {
++      // Purpose: initialize Java's reversible location privacy policy from the real profile.
++      // Invocation: profile-after-change, before sessions can request location.
++      // Contract: parent only; startup-latched to avoid switching active listeners.
++      // Verification: native JNI compilation and provider-mode CI cases.
++      if (XRE_IsParentProcess()) {
++        java::GeckoAppShell::SetLocationGpsOnly(
++            Preferences::GetBool("geo.provider.safari26.gps-only", true));
++      }
+       java::GeckoThread::SetState(java::GeckoThread::State::PROFILE_READY());
+ 
+       // Gecko on Android follows the Android app model where it never
