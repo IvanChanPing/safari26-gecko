@@ -1,0 +1,28 @@
+Safari26 stock ARM64 ISO-year entry point (2026-12-11 21:19 UTC).
+Purpose: preserve the stock date-method export missing from the original custom AAR.
+Invocation: tools/ci.py applies this after the selected native privacy patches.
+Contract: retain the original method, receiver, Rust ABI and i32 result; only pin
+its already-exported stock symbol on Android ARM64. No alias, stub or checker waiver.
+Verification: exact pinned-source apply/reverse and stock ELF-name comparison;
+native compilation/export parity and Intl/Temporal runtime checks run in CI.
+
+diff --git a/intl/icu_capi/src/date.rs b/intl/icu_capi/src/date.rs
+--- a/intl/icu_capi/src/date.rs
++++ b/intl/icu_capi/src/date.rs
+@@ -141,6 +141,16 @@
+         #[diplomat::rust_link(icu::calendar::Date::year, FnInStruct)]
+         #[diplomat::attr(auto, getter)]
+         #[diplomat::attr(demo_gen, disable)] // covered by Date
++        // Purpose: preserve the stock ARM64 date entry point through native LTO.
++        // Invocation: the original Rust method and generated Diplomat C binding.
++        // Contract: receiver, Rust ABI and implementation remain unchanged.
++        // Verification: aar-parity.py requires this stock exported symbol in CI.
++        // SAFETY: this replaces this method's generated symbol, so there is no
++        // second definition; the exact name comes from the pinned stock ELF.
++        #[cfg_attr(
++            all(target_os = "android", target_arch = "aarch64"),
++            unsafe(export_name = "_ZN8icu_capi8unstable4date3ffi7IsoDate4year17h469e870da4eb504eE")
++        )]
+         pub fn year(&self) -> i32 {
+             self.0.extended_year()
+         }
