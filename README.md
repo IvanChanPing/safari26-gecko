@@ -52,6 +52,25 @@ PGO profile; other ABIs use cross-language LTO without that ARM64-specific profi
 Per-ABI publications still require cross-architecture comparison and a canonical
 fat-AAR assembly before replacing the stock multi-architecture dependency.
 
+Select dispatch kind **fat** after the three native runs complete, specifying
+their run IDs and artifact producer attempts. This reuses the exact ARM64
+preflight checkpoint and copies it into a distinct retained fat generation.
+The original configuration/progress and native objdir remain preserved; only
+`obj-fat` is used for the no-compile build. Maven metadata selects one concrete
+snapshot per ABI even if a repository contains historical snapshots. Full input
+checksums, common source/patch/l10n/build-ID family and per-ABI profile identities
+must match. Mozilla's `fat_aar` tier performs the compatibility check and assembly;
+its automatic stock-artifact download is replaced by three explicit local inputs.
+The same thirteen-slot checkpoint chain retains fat inputs and generated work.
+
+An optional Actions secret `SAFARI26_GOOGLE_SAFE_BROWSING_API_KEY` configures the
+canonical `--with-google-safebrowsing-api-keyfile` resource during fat packaging.
+Without it, the artifact remains unsuitable for switching because its default
+Safe Browsing credential is a placeholder. The keyfile lives outside checkpoints;
+the client key is included in the distributed AppConstants resource as Gecko
+expects. Receipts record presence/hash, never the value. Final publication checks
+all native input hashes, all 99 locales and the configured resource value.
+
 Checkpoints retain source (including shallow Git metadata), objdir, Mozilla
 toolchains, Cargo/Rust state and Gradle caches at identical absolute paths.
 They are tar/zstd archives split into 1 GiB files, grouped into at most four

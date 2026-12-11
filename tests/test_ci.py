@@ -4,10 +4,12 @@ no mach/Gradle/compiler/network/host cleanup. Verification: recorded test output
 """
 
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -16,8 +18,10 @@ import yaml
 
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "tools"))
 spec = importlib.util.spec_from_file_location("ci", PROJECT / "tools/ci.py")
 ci = importlib.util.module_from_spec(spec)
+sys.modules["ci"] = ci
 spec.loader.exec_module(ci)
 
 
@@ -160,7 +164,10 @@ class CheckpointTests(unittest.TestCase):
                 for path in (bundle / "g0").iterdir():
                     ci.shutil.copyfile(path, restore / path.name)
                 root.rename(parent / "retained-original")
-                ci.restore()
+                # An explicit native seed can be admitted before conversion to
+                # a new fat generation; it must not be relabeled during restore.
+                with mock.patch.object(ci, "identity", return_value={"pin": "fat"}):
+                    ci.restore(expected=ident)
                 obj = root / "obj/.incremental/object.o"
                 self.assertEqual(obj.read_bytes(), b"expensive fixture")
                 self.assertEqual(obj.stat().st_mtime_ns, 1234567890123456789)
@@ -194,10 +201,18 @@ class CheckpointTests(unittest.TestCase):
             (repo / "test.pom").write_text("<project/>")
             (repo / "test.module").write_text('{"formatVersion":"1.1"}')
             (root / "mozconfig").write_text("fixture")
+            locales = root / "src/mobile/android/locales/all-locales"
+            locales.parent.mkdir(parents=True)
+            locales.write_text("fr\n")
+            omni = io.BytesIO()
+            with ci.zipfile.ZipFile(omni, "w") as archive:
+                archive.writestr("res/multilocale.txt", "fr,en-US\n")
             aar = repo / "test.aar"
             with ci.zipfile.ZipFile(aar, "w") as archive:
                 archive.writestr("jni/arm64-v8a/libxul.so", b"fixture ELF")
-            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "identity", return_value={"pin": "exact"}):
+                archive.writestr("assets/omni.ja", omni.getvalue())
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "REPORT", root / "report"), \
+                    mock.patch.object(ci, "identity", return_value={"pin": "exact"}):
                 ci.collect_output()
                 self.assertEqual((root / "output/maven/org/mozilla/geckoview/test/1/test.module").read_text(), '{"formatVersion":"1.1"}')
                 self.assertIn("test.aar", (root / "output/SHA256SUMS").read_text())
@@ -302,6 +317,68 @@ class CheckpointTests(unittest.TestCase):
                                                     "en-US", "fr", "de"], "de fr", "1"))
             self.assertEqual(calls[1][0], "publish")
             self.assertEqual(calls[1][2:], ("de fr", "1"))
+
+    def test_fat_preparation_preserves_seed_and_records_failure(self):
+        # Purpose: protect retained native work during the packaging-mode fork.
+        # Invocation: local suite; contract: real progress/config copies and
+        # injected configure failure, no native tools. Verification: both paths
+        # preserve the seed and original objdir and bind new progress explicitly.
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+                root = Path(tmp)
+                (root / "obj").mkdir()
+                (root / "obj/retained.o").write_bytes(b"expensive native work")
+                (root / "mozconfig").write_text("native config")
+                native = {"pin": "native"}
+                ci.save(root / "progress.json", {"identity": native, "phase": 0, "status": "running"})
+                with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "KIND", "fat"), \
+                        mock.patch.object(ci, "identity", return_value={"pin": "fat"}), \
+                        mock.patch.object(ci.fat, "validate", return_value={"arm64-v8a": {"identity": native}}), \
+                        mock.patch.object(ci.fat, "inputs", return_value={"arm64-v8a": {"attempt": "1"}}), \
+                        mock.patch.object(ci.fat, "retain"), mock.patch.object(ci, "restore") as restore, \
+                        mock.patch.object(ci, "environment"), mock.patch.object(ci, "bootstrap"), \
+                        mock.patch.object(ci, "verify_source"), mock.patch.dict(os.environ), \
+                        mock.patch.object(ci, "checked", side_effect=RuntimeError("configure failure") if fail else None):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError, "configure failure"):
+                            ci.prepare_fat()
+                    else:
+                        ci.prepare_fat()
+                    restore.assert_called_once_with(expected=native)
+                self.assertEqual((root / "obj/retained.o").read_bytes(), b"expensive native work")
+                self.assertEqual((root / "mozconfig.native").read_text(), "native config")
+                self.assertEqual(json.loads((root / "native-seed-progress.json").read_text())["identity"], native)
+                current = json.loads((root / "progress.json").read_text())
+                self.assertEqual(current["identity"], {"pin": "fat"})
+                self.assertEqual(current["status"], "failed" if fail else "running")
+                self.assertEqual(current["prepared"], not fail)
+
+    def test_fat_environment_uses_local_inputs_and_ephemeral_keyfile(self):
+        # Purpose: prevent stock-artifact fallback or plaintext keyfile snapshots.
+        # Invocation: local suite; contract: fake fixture key, no network/compile.
+        # Verification: explicit three ZIP paths, key location/mode and identity.
+        with tempfile.TemporaryDirectory(dir=PROJECT.parent) as tmp:
+            base = Path(tmp)
+            root, temp = base / "gv", base / "runner-temp"
+            temp.mkdir()
+            values = {f"GV_FAT_{name}_RUN": str(i + 100) for i, name in enumerate(ci.fat.ABIS.values())}
+            values.update({f"GV_FAT_{name}_ATTEMPT": "1" for name in ci.fat.ABIS.values()})
+            values["SAFARI26_SAFE_BROWSING_KEY"] = "fixture-provider-key"
+            with mock.patch.object(ci, "ROOT", root), mock.patch.object(ci, "TEMP", temp), \
+                    mock.patch.object(ci, "KIND", "fat"), mock.patch.dict(os.environ, values):
+                ci.environment()
+                self.assertEqual(os.environ["MOZ_ANDROID_FAT_AAR_ARCHITECTURES"], "arm64-v8a,armeabi-v7a,x86_64")
+                for arch in ci.fat.ABIS:
+                    name = "MOZ_ANDROID_FAT_AAR_" + arch.upper().replace("-", "_")
+                    self.assertEqual(os.environ[name], str(root / "fat-inputs" / arch / "target.maven.zip"))
+                keyfile = Path(os.environ["SAFARI26_SB_KEYFILE"])
+                self.assertEqual(keyfile.parent, temp)
+                self.assertEqual(keyfile.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(keyfile.read_text(), "fixture-provider-key")
+                identity = ci.identity()
+                self.assertEqual(identity["abi"], "fat")
+                self.assertTrue(identity["safe_browsing_key_configured"])
+                self.assertNotIn("fixture-provider-key", json.dumps(identity))
 
 
 if __name__ == "__main__":

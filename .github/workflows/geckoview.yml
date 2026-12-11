@@ -10,20 +10,54 @@ name: GeckoView baseline
 on:
   workflow_dispatch:
     inputs:
+      kind:
+        description: Native build or canonical no-compile fat-AAR assembly
+        type: choice
+        default: native
+        options: [native, fat]
       abi:
         description: Native ABI to build from the same source and patch set
         type: choice
         default: arm64-v8a
         options: [arm64-v8a, armeabi-v7a, x86_64]
+      arm64_run:
+        description: Completed ARM64 native publication run (fat mode)
+        type: string
+      armv7_run:
+        description: Completed ARMv7 native publication run (fat mode)
+        type: string
+      x86_run:
+        description: Completed x86_64 native publication run (fat mode)
+        type: string
+      arm64_attempt:
+        description: ARM64 publication and seed producer attempt
+        type: string
+        default: '1'
+      armv7_attempt:
+        description: ARMv7 publication producer attempt
+        type: string
+        default: '1'
+      x86_attempt:
+        description: x86_64 publication producer attempt
+        type: string
+        default: '1'
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: geckoview-baseline-${{ inputs.abi || 'arm64-v8a' }}
+  group: geckoview-baseline-${{ inputs.kind == 'fat' && 'fat' || inputs.abi || 'arm64-v8a' }}
   cancel-in-progress: false
 env:
   GV_ROOT: /home/runner/gv
   GV_ABI: ${{ inputs.abi || 'arm64-v8a' }}
+  GV_KIND: ${{ inputs.kind || 'native' }}
+  GV_FAT_ARM64_RUN: ${{ inputs.arm64_run }}
+  GV_FAT_ARMV7_RUN: ${{ inputs.armv7_run }}
+  GV_FAT_X86_RUN: ${{ inputs.x86_run }}
+  GV_FAT_ARM64_ATTEMPT: ${{ inputs.arm64_attempt || '1' }}
+  GV_FAT_ARMV7_ATTEMPT: ${{ inputs.armv7_attempt || '1' }}
+  GV_FAT_X86_ATTEMPT: ${{ inputs.x86_attempt || '1' }}
+  SAFARI26_SAFE_BROWSING_KEY: ${{ secrets.SAFARI26_GOOGLE_SAFE_BROWSING_API_KEY }}
 jobs:
   preflight:
     runs-on: ubuntu-24.04
@@ -51,6 +85,42 @@ jobs:
           pattern: checkpoint-s${{ env.GV_PREVIOUS }}-a${{ env.GV_PRODUCER }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/gv-restore
+      # Purpose: reuse the immutable native preflight seed and publications.
+      # Contract: explicit run/attempt IDs; helpers validate source/ABI identities
+      # before restoring, then create a distinct retained fat generation.
+      - name: Download native seed for fat assembly
+        if: env.GV_STAGE == '0' && env.GV_KIND == 'fat'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.arm64_run }}
+          pattern: checkpoint-s0-a${{ inputs.arm64_attempt || '1' }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/gv-restore
+      - name: Download ARM64 Maven input
+        if: env.GV_STAGE == '0' && env.GV_KIND == 'fat'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.arm64_run }}
+          name: geckoview-arm64-v8a-a${{ inputs.arm64_attempt || '1' }}
+          path: ${{ runner.temp }}/fat-arm64-v8a
+      - name: Download ARMv7 Maven input
+        if: env.GV_STAGE == '0' && env.GV_KIND == 'fat'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.armv7_run }}
+          name: geckoview-armeabi-v7a-a${{ inputs.armv7_attempt || '1' }}
+          path: ${{ runner.temp }}/fat-armeabi-v7a
+      - name: Download x86_64 Maven input
+        if: env.GV_STAGE == '0' && env.GV_KIND == 'fat'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.x86_run }}
+          name: geckoview-x86_64-a${{ inputs.x86_attempt || '1' }}
+          path: ${{ runner.temp }}/fat-x86_64
       - name: Validate and restore the complete tree
         if: env.GV_STAGE != '0'
         timeout-minutes: 35
@@ -76,7 +146,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: geckoview-${{ env.GV_ABI }}-a${{ github.run_attempt }}
+          name: geckoview-${{ inputs.kind == 'fat' && 'fat' || env.GV_ABI }}-a${{ github.run_attempt }}
           path: /home/runner/gv/output/
           if-no-files-found: error
           retention-days: 90

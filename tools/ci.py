@@ -25,6 +25,8 @@ import urllib.error
 import urllib.request
 import zipfile
 
+import fat
+
 
 HG = "9fa68de01c402c443a7c85fd9b4d5f6ca3405a07"
 GIT = "28eab01ab96ba4885f9f693a946bf027b7d15658"
@@ -44,6 +46,9 @@ ABI_TARGETS = {
 ABI = os.environ.get("GV_ABI", "arm64-v8a")
 if ABI not in ABI_TARGETS:
     raise ValueError("Unsupported GV_ABI: " + ABI)
+KIND = os.environ.get("GV_KIND", "native")
+if KIND not in ("native", "fat"):
+    raise ValueError("Unsupported GV_KIND: " + KIND)
 L10N_GIT = "4e2b4346c9a73901a291c3ed1b9b85172e7d0f17"
 # A shared source-family identifier makes independently built AARs comparable;
 # actual execution times remain in Actions receipts. Mozilla write_buildid reads
@@ -234,20 +239,46 @@ def output(**values):
             stream.write(f"{key}={value}\n")
 
 
+def native_family():
+    """Purpose: compare immutable native inputs across ABI-specific CI drivers.
+    Invocation: native/fat admission. Contract: same source, config, localization,
+    patches and build identifier; per-ABI profile validated separately.
+    Verification: mixed-family fixtures reject before native seed restore.
+    """
+    return {"hg": HG, "git": GIT, "tree": TREE, "l10n_git": L10N_GIT,
+            "build_date": BUILD_DATE, "mozconfig_sha256": digest(WORK / "mozconfig"),
+            "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest()}
+
+
+def configuration_file():
+    """Purpose: select the reviewed configuration owner for this checkpoint kind.
+    Invocation: identity/prepare/verify. Contract: native config remains separate
+    from no-compile fat config. Verification: mode identity fixture checks.
+    """
+    return WORK / ("mozconfig-fat-aar" if KIND == "fat" else "mozconfig")
+
+
 def identity():
     """Purpose: bind retained work to one ABI/source/configuration generation.
     Invocation: checkpoint, resume and publication. Contract: include localization
     revision, common build ID and ABI-specific profile identity; never reuse an
     incompatible checkpoint. Verification: manifest and per-ABI unit cases.
     """
-    return {"schema": 1, "hg": HG, "git": GIT, "tree": TREE,
+    value = {"schema": 1, "hg": HG, "git": GIT, "tree": TREE,
             "abi": ABI, "root": str(ROOT), "l10n_git": L10N_GIT,
             "build_date": BUILD_DATE,
-            "mozconfig_sha256": digest(WORK / "mozconfig"),
+            "mozconfig_sha256": digest(configuration_file()),
             "driver_sha256": digest(Path(__file__)),
             "workflow_sha256": digest(WORK / ".github/workflows/geckoview.yml"),
             "patches_sha256": hashlib.sha256(b"".join(p.read_bytes() for p in patch_files())).hexdigest(),
             "pgo_sha256": PGO_SHA256 if ABI == "arm64-v8a" else None}
+    if KIND == "fat":
+        value.update(kind="fat", abi="fat", pgo_sha256=None, native_inputs=fat.inputs(),
+                     fat_driver_sha256=digest(WORK / "tools/fat.py"),
+                     safe_browsing_key_configured=bool(os.environ.get("SAFARI26_SAFE_BROWSING_KEY", "").strip()),
+                     safe_browsing_key_sha256=hashlib.sha256(
+                         os.environ.get("SAFARI26_SAFE_BROWSING_KEY", "").strip().encode()).hexdigest())
+    return value
 
 
 def patch_files():
@@ -322,6 +353,23 @@ def environment():
     os.environ.update(GV_TARGET=ABI_TARGETS[ABI][0],
                       GV_USE_PGO="1" if ABI == "arm64-v8a" else "0",
                       MOZ_BUILD_DATE=BUILD_DATE)
+    if KIND == "fat":
+        # Purpose: canonical Makefile fat_aar tier consumes explicit local ZIPs;
+        # never permit its default Taskcluster lookup of unrelated stock engines.
+        os.environ["MOZ_ANDROID_FAT_AAR_ARCHITECTURES"] = ",".join(fat.ABIS)
+        for arch in fat.ABIS:
+            name = "MOZ_ANDROID_FAT_AAR_" + arch.upper().replace("-", "_")
+            os.environ[name] = str(ROOT / "fat-inputs" / arch / "target.maven.zip")
+        # Supported Gecko keyfile configuration, outside the retained tree. The
+        # client key is intentionally compiled into the distributed resource;
+        # only its presence/hash enters this driver's receipts, never its value.
+        key = os.environ.get("SAFARI26_SAFE_BROWSING_KEY", "").strip()
+        if key:
+            path = TEMP / "safari26-sb-key.data"
+            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(key)
+            os.environ["SAFARI26_SB_KEYFILE"] = str(path)
     # Run 48552396767: mozboot ensure_rust_modern found the runner's preinstalled ~/.cargo/bin/rustup on PATH, which
     # read the empty RUSTUP_HOME above ("no default is configured") and failed on `component add rustfmt`. Hide it so
     # mozboot takes its own install_rust route into the retained CARGO_HOME/RUSTUP_HOME.
@@ -402,7 +450,8 @@ def verify_source():
     """Purpose: enforce unchanged pinned engine inputs before expensive work.
     Invocation: after bootstrap in preflight/continuation. Contract: exact HEAD,
     tree, external mozconfig digest and clean pinned localization checkout;
-    fail on unexpected source diff. Verification:
+    fail on unexpected source diff. Fat mode also rehashes retained Maven inputs
+    and verifies their selected immutable run/attempt IDs. Verification:
     authoritative Lando/Git metadata read; runner commands assert live state.
     """
     # Clean tree before patching; afterwards the tree must differ from HEAD by exactly the recorded patch diff.
@@ -413,7 +462,7 @@ def verify_source():
         raise ValueError("Source tree differs from the pinned commit plus the recorded patches")
     head = subprocess.check_output(["git", "-C", str(ROOT / "src"), "rev-parse", "HEAD"], text=True).strip()
     tree = subprocess.check_output(["git", "-C", str(ROOT / "src"), "rev-parse", "HEAD^{tree}"], text=True).strip()
-    if (head, tree) != (GIT, TREE) or digest(ROOT / "mozconfig") != digest(WORK / "mozconfig"):
+    if (head, tree) != (GIT, TREE) or digest(ROOT / "mozconfig") != digest(configuration_file()):
         raise ValueError("Source/configuration identity changed")
     l10n_head = subprocess.check_output(
         ["git", "-C", str(ROOT / "l10n"), "rev-parse", "HEAD"], text=True).strip()
@@ -421,6 +470,13 @@ def verify_source():
         ["git", "-C", str(ROOT / "l10n"), "status", "--porcelain"], text=True)
     if l10n_head != L10N_GIT or l10n_dirty:
         raise ValueError("Localization checkout differs from the pinned revision")
+    if KIND == "fat":
+        receipt = json.loads((ROOT / "fat-inputs.json").read_text())
+        if receipt["runs"] != fat.inputs():
+            raise ValueError("Fat input run/attempt identity changed")
+        for arch, entry in receipt["artifacts"].items():
+            if digest(ROOT / "fat-inputs" / arch / "target.maven.zip") != entry["maven_zip_sha256"]:
+                raise ValueError("Retained fat Maven input changed: " + arch)
 
 
 def prepare():
@@ -431,8 +487,11 @@ def prepare():
     (gecko-patches/). Only ARM64 fetches its architecture-specific PGO. The publication task is
     not listed here: `mach gradle` needs obj/buildid.h from a full build (run
     48593177422), so the publish phase itself reports a missing task.
+    Fat mode delegates to the canonical no-compile preparation owner below.
     Verification: remote checkpoint publication gates every compile job.
     """
+    if KIND == "fat":
+        return prepare_fat()
     with urllib.request.urlopen(f"https://lando.services.mozilla.com/api/hg2git/firefox/{HG}", timeout=60) as response:
         mapping = json.load(response)
     if mapping != {"git_hash": GIT, "hg_hash": HG}:
@@ -474,6 +533,36 @@ def prepare():
     save(ROOT / "progress.json", {"identity": identity(), "phase": 0, "status": "running"})
 
 
+def prepare_fat():
+    """Purpose: fork the immutable native preflight seed into canonical fat work.
+    Invocation: fat-mode preflight after three publications and seed download.
+    Contract: validate native families first, restore exact ARM64 seed identity,
+    preserve original progress/config/objdir, then bind all further work to a new
+    explicit identity and obj-fat. No native compile or remote checkpoint edit.
+    Verification: input/restore unit cases; configure/fat compatibility run in CI.
+    """
+    admitted = fat.validate(sys.modules[__name__])
+    os.environ.update(GV_PREVIOUS="0", GV_PRODUCER=fat.inputs()["arm64-v8a"]["attempt"])
+    restore(expected=admitted["arm64-v8a"]["identity"])
+    shutil.copyfile(ROOT / "progress.json", ROOT / "native-seed-progress.json")
+    shutil.copyfile(ROOT / "mozconfig", ROOT / "mozconfig.native")
+    shutil.copyfile(configuration_file(), ROOT / "mozconfig")
+    progress = {"identity": identity(), "phase": 0, "status": "running", "prepared": False}
+    save(ROOT / "progress.json", progress)
+    try:
+        fat.retain(sys.modules[__name__], admitted)
+        environment()
+        bootstrap()
+        verify_source()
+        checked("configure-fat", ["./mach", "configure"], 1200, ROOT / "src")
+        progress["prepared"] = True
+        save(ROOT / "progress.json", progress)
+    except BaseException:
+        progress.update(status="failed", failure={"phase": "prepare-fat"})
+        save(ROOT / "progress.json", progress)
+        raise
+
+
 def add_swap():
     """Purpose: room for the cross-LTO libxul link. Invocation: start of each compile slot (fresh VM).
     Contract: swap file beside, never inside, the checkpointed tree; failure is logged, not fatal.
@@ -495,10 +584,13 @@ def continue_build():
     environment()
     bootstrap()
     verify_source()
-    add_swap()
+    if KIND == "native":
+        add_swap()
     progress = json.loads((ROOT / "progress.json").read_text())
     if progress["identity"] != identity():
         raise ValueError("Restored progress identity mismatch")
+    if not progress.get("prepared", True):
+        raise ValueError("Fat preparation did not complete; refusing to build")
     start = json.loads((REPORT / "job.json").read_text())["start_epoch"]
     locales = (ROOT / "src/mobile/android/locales/all-locales").read_text().split()
     phases = [("build", ["./mach", "build"]),
@@ -533,10 +625,11 @@ def continue_build():
 def collect_output():
     """Purpose: retain the canonical complete Maven module and validate its ABI.
     Invocation: only after successful publication. Contract: require AAR/POM,
-    valid zip and libxul for the selected ABI only; retain metadata unchanged.
+    valid zip, omni/all Android locales and libxul for the selected ABI set;
+    fat mode requires exact native input hashes. Retain metadata unchanged.
     Verification: real archive inspection runs on GitHub, not claimed locally.
     """
-    repo = ROOT / "obj/gradle/maven"
+    repo = ROOT / ("obj-fat/gradle/maven" if KIND == "fat" else "obj/gradle/maven")
     aars = list(repo.rglob("*.aar"))
     if not aars or not list(repo.rglob("*.pom")):
         raise RuntimeError("No complete Maven publication")
@@ -545,14 +638,38 @@ def collect_output():
             if archive.testzip() is not None:
                 raise ValueError("Corrupt AAR")
             libs = [n for n in archive.namelist() if n.startswith("jni/") and n.endswith(".so")]
-            if not any(n == f"jni/{ABI}/libxul.so" for n in libs):
-                raise ValueError("AAR lacks native " + ABI + " libxul")
-            if any(not n.startswith(f"jni/{ABI}/") for n in libs):
-                raise ValueError("AAR contains another ABI")
+            expected_abis = set(fat.ABIS) if KIND == "fat" else {ABI}
+            if any(f"jni/{arch}/libxul.so" not in libs for arch in expected_abis):
+                raise ValueError("AAR lacks required native libxul ABI")
+            if any(n.split("/")[1] not in expected_abis for n in libs):
+                raise ValueError("AAR contains an unexpected ABI")
+            if KIND == "fat":
+                fat.verify_output(sys.modules[__name__], archive)
+            # Info-ZIP supports Gecko's optimized omni container; retain the raw
+            # bytes and assert the actual 99-locale manifest before publication.
+            if "assets/omni.ja" not in archive.namelist():
+                raise ValueError("Published engine lacks omni resources")
+            else:
+                omni = REPORT / "published-omni.ja"
+                omni.parent.mkdir(parents=True, exist_ok=True)
+                omni.write_bytes(archive.read("assets/omni.ja"))
+                locale = subprocess.run(["unzip", "-p", str(omni), "res/multilocale.txt"],
+                                        capture_output=True, timeout=60)
+                expected = set((ROOT / "src/mobile/android/locales/all-locales").read_text().split()) | {"en-US"}
+                if locale.returncode not in (0, 2) or set(locale.stdout.decode().strip().split(",")) != expected:
+                    raise ValueError("Published engine locale manifest mismatch")
+                if KIND == "fat" and os.environ.get("SAFARI26_SAFE_BROWSING_KEY", "").strip():
+                    constants = subprocess.run(["unzip", "-p", str(omni), "modules/AppConstants.sys.mjs"],
+                                               capture_output=True, timeout=60)
+                    match = re.search(rb'MOZ_GOOGLE_SAFEBROWSING_API_KEY:\s*"([^"]*)"', constants.stdout)
+                    if constants.returncode not in (0, 2) or not match or match[1].decode() != os.environ["SAFARI26_SAFE_BROWSING_KEY"].strip():
+                        raise ValueError("Published Safe Browsing resource configuration mismatch")
     target = ROOT / "output"
     target.mkdir(exist_ok=True)
     shutil.copytree(repo, target / "maven", dirs_exist_ok=True)
     save(target / "provenance.json", identity())
+    if KIND == "fat":
+        shutil.copyfile(ROOT / "fat-inputs.json", target / "fat-inputs.json")
     shutil.copyfile(ROOT / "mozconfig", target / "mozconfig")
     files = sorted(p for p in target.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
     (target / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.relative_to(target)}\n" for p in files))
@@ -580,7 +697,7 @@ def snapshot():
         raise RuntimeError("Checkpoint exceeds four 8 GiB upload groups")
     metadata = {"identity": identity(), "stage": os.environ["GV_STAGE"],
                 "producer_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-                "tree_bytes": logical, "objdir_bytes": size(ROOT / "obj"),
+                "tree_bytes": logical, "objdir_bytes": size(ROOT / ("obj-fat" if KIND == "fat" else "obj")),
                 "parts": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)} for p in parts]}
     meta = bundle / "meta"
     save(meta / "manifest.json", metadata)
@@ -596,15 +713,18 @@ def snapshot():
     output(groups=(len(parts) + 7) // 8)
 
 
-def restore():
+def restore(expected=None):
     """Purpose: validated same-attempt handoff at stable absolute paths.
     Invocation: compile jobs after native artifact download. Contract: verify
     every part and producer identity before extraction; do not replace an existing
-    tree. Use the existing lexical parent (the new root does not exist yet).
+    tree. An explicitly supplied native seed identity admits only that immutable
+    generation before fat preparation; ordinary handoffs use current identity.
+    Use the existing lexical parent (the new root does not exist yet).
     Reject extraction errors, retain downloaded evidence. Verification: tests.
     """
     folder = TEMP / "gv-restore"
-    manifest = verify_manifest(folder)
+    selected_identity = expected or identity()
+    manifest = verify_manifest(folder, selected_identity)
     if str(manifest["stage"]) != os.environ["GV_PREVIOUS"] or str(manifest["producer_attempt"]) != os.environ["GV_PRODUCER"]:
         raise ValueError("Wrong checkpoint producer")
     if ROOT.exists():
@@ -615,7 +735,7 @@ def restore():
     checked("restore", ["bash", "-euo", "pipefail", "-c", 'cat "$RUNNER_TEMP"/gv-restore/tree.tar.zst.* | zstd -d -c | tar --same-permissions --no-same-owner -xf - -C "$1"', "restore", str(ROOT.parent)], 1800)
     # This job's private downloaded copy is disposable after integrity/extraction;
     # the immutable remote producer artifact remains retained for recovery.
-    if json.loads((ROOT / "progress.json").read_text())["identity"] != identity():
+    if json.loads((ROOT / "progress.json").read_text())["identity"] != selected_identity:
         raise ValueError("Restored receipt differs from selected input")
     shutil.rmtree(folder)
 
@@ -688,7 +808,7 @@ def report():
     artifact's own upload occurs afterward. Verification: local report fixture.
     """
     metrics = load_metrics()
-    metrics.update(final_tree_bytes=size(ROOT), final_objdir_bytes=size(ROOT / "obj"),
+    metrics.update(final_tree_bytes=size(ROOT), final_objdir_bytes=size(ROOT / ("obj-fat" if KIND == "fat" else "obj")),
                    final_resources=sample(),
                    retained_state_bytes={name: size(ROOT / name) for name in
                                          ("state", "cargo", "rustup", "gradle", "cache")})

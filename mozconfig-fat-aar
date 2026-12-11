@@ -1,0 +1,21 @@
+# Purpose: canonical multi-architecture packaging, with no native compilation.
+# Invocation: fat dispatch after three native publications; tools/ci.py retains
+# the original seed configuration/objdir and uses a separate obj-fat directory.
+# Contract: explicit local ABI inputs; Mozilla's compatibility check stays on.
+# Verification: CI asserts all three libxul hashes and all 99 packaged locales.
+ac_add_options --enable-project=mobile/android
+ac_add_options --target=aarch64-linux-android
+ac_add_options --disable-compile-environment
+ac_add_options --disable-debug
+ac_add_options --enable-optimize
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --with-l10n-base=/home/runner/gv/l10n
+export MOZ_REQUIRE_SIGNING=
+export BUILD_BACKENDS=FasterMake,RecursiveMake
+# Gecko's supported resource configuration; an absent key remains a parity gap.
+if [ -n "${SAFARI26_SB_KEYFILE:-}" ]; then
+  ac_add_options --with-google-safebrowsing-api-keyfile="$SAFARI26_SB_KEYFILE"
+fi
+mk_add_options MOZ_OBJDIR=/home/runner/gv/obj-fat
+mk_add_options MOZ_MAKE_FLAGS=-j2
