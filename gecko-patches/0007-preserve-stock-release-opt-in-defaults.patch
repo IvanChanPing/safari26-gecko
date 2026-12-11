@@ -1,0 +1,22 @@
+Safari26 stock-compatible release defaults (2026-12-11 18:53 UTC).
+Purpose: preserve stock opt-in behavior for privileged tooling and login migration.
+Invocation: applied after0001-0006 before each native Maven publication.
+Contract: ordinary defaults only; user preferences and both implementations remain.
+Verification: exact stock/candidate default-layer review and seven-patch round-trip;
+Android compilation, packaged pref and UI acceptance are CI-only.
+
+diff --git a/mobile/android/app/geckoview-prefs.js b/mobile/android/app/geckoview-prefs.js
+--- a/mobile/android/app/geckoview-prefs.js
++++ b/mobile/android/app/geckoview-prefs.js
+@@ -399,3 +399,11 @@
+ // Contract: false restores upstream provider selection after an app restart; permissions still apply.
+ // Verification: source/JNI wiring checked; provider-mode runtime checks are CI-only.
+ pref("geo.provider.safari26.gps-only", true);
++
++// Purpose: preserve stock release opt-in behavior without claiming official branding.
++// Invocation: Android profile startup, after generic unofficial-build defaults.
++// Contract: privileged browser tooling and Rust login migration remain available
++// through existing user prefs; neither activates merely because this is a custom build.
++// Verification: stock/Android defaults and consumers read; packaged/UI checks in CI.
++pref("devtools.chrome.enabled", false);
++pref("signon.storage.rust.enabled", false);

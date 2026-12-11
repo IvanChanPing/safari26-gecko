@@ -42,9 +42,11 @@ the upstream PDF viewer's document URL and bundled resource handling. Patch 0005
 restores legacy OCSP/network helpers with a reversible Android network-ID policy.
 Patch 0006 keeps chrome-resource anti-fingerprinting enabled by default while
 `privacy.safari26.restrict-chrome-resources=false` restores upstream accessibility
-checks, including branding and locale resources. Native configure clears the
-build-time signing requirement so GeckoView's existing signature preference can
-control add-on installation.
+checks, including branding and locale resources. Patch 0007 retains stock opt-in
+defaults for privileged browser tooling and Rust login-storage migration while
+keeping both implementations and user preference overrides. Native configure
+clears the build-time signing requirement so GeckoView's existing signature
+preference can control add-on installation.
 
 Packaging uses Mozilla's `mach package-multi-locale` with all 98 Android locales
 plus en-US, from unified localization revision
