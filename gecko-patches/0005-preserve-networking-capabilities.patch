@@ -1,0 +1,133 @@
+# Purpose: retain stock networking capabilities removed by unconditional 0002 gates.
+# 2026-12-11 17:01 — source parity restoration, applied after 0004.
+# Invocation: native CI ordered patch application.
+# Contract: Android network IDs remain hidden by a mirrored privacy pref (false
+# restores upstream); shared netlink and unused desktop owners match upstream.
+# NSS legacy OCSP fallback matches upstream; Gecko certificate verification uses
+# its separate NSSCertDBTrustDomain -> DoOCSPRequest -> OCSPRequest path.
+# Verification: restored fallback owners byte-match pinned upstream; native build,
+# certificate and Tor route acceptance require CI evidence.
+--- a/netwerk/system/android/nsAndroidNetworkLinkService.cpp
++++ b/netwerk/system/android/nsAndroidNetworkLinkService.cpp
+@@ -126,15 +126,19 @@
+ 
+ NS_IMETHODIMP
+ nsAndroidNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
+-#if 1  // Safari26: always on (tor-browser#41599)
+-  aNetworkID.Truncate();
+-#else
++  // Purpose: retain the network-ID privacy default without deleting the capability.
++  // Invocation: network-link consumers; the mirrored pref can be changed at runtime.
++  // Contract: false follows the complete upstream netlink path below.
++  // Verification: generated-pref compilation and network/Tor cases run in CI.
++  if (mozilla::StaticPrefs::network_safari26_hide_network_id()) {
++    aNetworkID.Truncate();
++    return NS_OK;
++  }
+   if (!mNetlinkSvc) {
+     return NS_ERROR_NOT_AVAILABLE;
+   }
+ 
+   mNetlinkSvc->GetNetworkID(aNetworkID);
+-#endif
+   return NS_OK;
+ }
+ 
+--- a/netwerk/system/linux/nsNetworkLinkService.cpp
++++ b/netwerk/system/linux/nsNetworkLinkService.cpp
+@@ -49,15 +49,11 @@
+ 
+ NS_IMETHODIMP
+ nsNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
+-#if 1  // Safari26: always on (tor-browser#41599)
+-  aNetworkID.Truncate();
+-#else
+   if (!mNetlinkSvc) {
+     return NS_ERROR_NOT_AVAILABLE;
+   }
+ 
+   mNetlinkSvc->GetNetworkID(aNetworkID);
+-#endif
+   return NS_OK;
+ }
+ 
+--- a/netwerk/system/mac/nsNetworkLinkService.mm
++++ b/netwerk/system/mac/nsNetworkLinkService.mm
+@@ -137,12 +137,8 @@
+ 
+ NS_IMETHODIMP
+ nsNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
+-#if 1  // Safari26: always on (tor-browser#41599)
+-  aNetworkID.Truncate();
+-#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
+-#endif
+   return NS_OK;
+ }
+ 
+--- a/netwerk/system/netlink/NetlinkService.cpp
++++ b/netwerk/system/netlink/NetlinkService.cpp
+@@ -1931,12 +1931,8 @@
+ }
+ 
+ void NetlinkService::GetNetworkID(nsACString& aNetworkID) {
+-#if 1  // Safari26: always on (tor-browser#41599)
+-  aNetworkID.Truncate();
+-#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
+-#endif
+ }
+ 
+ bool NetlinkService::MatchNetworkID(const nsACString& aNetworkID,
+--- a/netwerk/system/win32/nsNotifyAddrListener.cpp
++++ b/netwerk/system/win32/nsNotifyAddrListener.cpp
+@@ -115,12 +115,8 @@
+ 
+ NS_IMETHODIMP
+ nsNotifyAddrListener::GetNetworkID(nsACString& aNetworkID) {
+-#if 1  // Safari26: always on (tor-browser#41599)
+-  aNetworkID.Truncate();
+-#else
+   MutexAutoLock lock(mMutex);
+   aNetworkID = mNetworkId;
+-#endif
+   return NS_OK;
+ }
+ 
+--- a/security/nss/lib/certhigh/ocsp.c
++++ b/security/nss/lib/certhigh/ocsp.c
+@@ -2926,9 +2926,6 @@
+ static PRFileDesc *
+ ocsp_ConnectToHost(const char *host, PRUint16 port)
+ {
+-#if 1  /* Safari26: always on (tor-browser#13028) */
+-    return NULL;
+-#else
+     PRFileDesc *sock = NULL;
+     PRIntervalTime timeout;
+     PRNetAddr addr;
+@@ -2987,7 +2984,6 @@
+     if (netdbbuf != NULL)
+         PORT_Free(netdbbuf);
+     return NULL;
+-#endif
+ }
+ 
+ /*
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -14976,6 +14976,12 @@
+   value: false
+   mirror: always
+ 
++# Safari26 privacy choice: false restores stock Android network identity queries.
++- name: network.safari26.hide-network-id
++  type: RelaxedAtomicBool
++  value: true
++  mirror: always
++
+ # Safari26 privacy choice: false restores the complete NTLM/Negotiate protocols.
+ - name: network.auth.safari26.block-integrated
+   type: RelaxedAtomicBool

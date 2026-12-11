@@ -3,3 +3,5 @@
 - 2026-12-11 16:53 Restore native capability source behind reversible privacy defaults and preserve configurable add-on signing support; native compilation and runtime acceptance remain pending.
 
 - 2026-12-11 16:58 Restore three-ABI build dispatch, pinned Android multilocale packaging and upstream PDF viewer source; retain ARM64-specific PGO and publication locale environment. Native compilation and runtime acceptance remain pending.
+
+- 2026-12-11 17:02 Restore networking capability source and reversible Android network-ID privacy preference; retain upstream NSS OCSP fallback and shared helpers. Native compilation and runtime acceptance remain pending.
