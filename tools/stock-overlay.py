@@ -89,7 +89,8 @@ def overlay(stock, output, css):
             assert set(target.namelist()) == set(source.namelist()) - set(dropped)
             assert all(target.read(n) == source.read(n) for n in target.namelist()
                        if n != "assets/omni.ja")
-            native = {n: sha(target.read(n)) for n in target.namelist() if n.startswith("jni/")}
+            native = {n: sha(target.read(n)) for n in target.namelist()
+                      if n.startswith("jni/") and n.endswith(".so")}
             with zipfile.ZipFile(io.BytesIO(target.read("assets/omni.ja"))) as result:
                 assert result.testzip() is None
                 assert {n: sha(result.read(n)) for n in result.namelist()} == expected_omni

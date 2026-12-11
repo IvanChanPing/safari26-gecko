@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Purpose: publish the stock overlay with Mozilla's complete dependency metadata.
 Invocation: stock-overlay.yml: AAR POM MODULE MAVEN_ROOT VERSION.
-Contract: change only the module identity and AAR file hashes; keep dependency
-variants, capabilities and SCM pin. Refuse existing outputs. No remote writes.
+Contract: change module identity/AAR hashes and add its relocated capability;
+keep stock dependency variants, capabilities and SCM pin. Refuse existing outputs.
 Verification: compare every dependency list and read back all published files.
 """
 import copy
@@ -36,6 +36,13 @@ def publish(aar, pom, module, root, version):
     for variant in model["variants"]:
         assert len(variant["files"]) == 1 and variant["files"][0]["url"].endswith(".aar")
         variant["files"][0].update(name=name + ".aar", url=name + ".aar", size=len(data), **hashes)
+        # Purpose: make the relocated module selectable by its own coordinate.
+        # Invocation: Gradle variant selection, before dependencies are resolved.
+        # Contract: explicit capabilities suppress the implicit default; preserve
+        # stock conflict detection and add this coordinate alongside it.
+        # Verification: each written variant must declare the relocated capability.
+        variant.setdefault("capabilities", []).append({"group": "org.mozilla.geckoview",
+                                                       "name": artifact, "version": version})
     ns = {"m": "http://maven.apache.org/POM/4.0.0"}
     tree = ET.parse(pom)
     assert tree.find("m:artifactId", ns).text == "geckoview"
@@ -52,6 +59,10 @@ def publish(aar, pom, module, root, version):
     shutil.copyfile(aar, target / (name + ".aar"))
     assert ET.tostring(ET.parse(target / (name + ".pom")).getroot()) == ET.tostring(tree.getroot())
     assert [v.get("dependencies") for v in model["variants"]] == [v.get("dependencies") for v in original["variants"]]
+    written = json.loads((target / (name + ".module")).read_text())
+    assert written == model
+    assert all({"group": "org.mozilla.geckoview", "name": artifact, "version": version}
+               in v["capabilities"] for v in written["variants"])
     for file in list(target.iterdir()):
         for algorithm in hashes:
             side = Path(str(file) + "." + algorithm)
