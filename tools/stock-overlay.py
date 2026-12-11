@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Purpose: apply selected non-native changes to the complete stock ARM64 engine.
+"""Purpose: apply reviewed overlays and optionally the validated ARM64 native build.
 
 Invocation: python3 tools/stock-overlay.py STOCK.aar OUTPUT.aar --caret-css CSS.
-Contract: retain stock classes, permissions, metadata, locales, PDF and all ARM64
-native bytes. Only the two named omni entries and documented default preferences
-may change; other ABI libraries are excluded from this ARM64-only candidate.
+Contract: retain stock classes, permissions, metadata, locales and PDF. Native
+bytes remain stock unless --native-root selects the exact validated ARM64 build.
+Only those libraries, two omni entries and documented defaults may change;
+other ABI libraries are excluded from this ARM64-only candidate.
 Inputs and output hashes and every changed entry are written beside the output.
 An existing output is never overwritten. Verification: complete decompressed-entry
 comparison plus tools/aar-parity.py; runtime acceptance belongs to the CI app job.
@@ -15,18 +16,65 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import xml.etree.ElementTree as ET
 import zipfile
+
+import ci
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def overlay(stock, output, css):
+def native_inputs(root):
+    """Purpose: accept only the selected ARM64 source build as a native donor.
+    Invocation: --native-root after CI publishes its complete Maven artifact.
+    Contract: exact upstream/patch/configuration/driver identity, all publication
+    checksums, one metadata-selected unclassified AAR and ARM64 libraries only.
+    Historical snapshots are never picked by directory order. This does not
+    assert runtime JNI compatibility; the resulting AAR and app must pass CI.
+    Verification: foreign provenance rejection checked; positive native donor
+    acceptance waits for the selected source build's CI publication.
+    """
+    provenance = json.loads((root / "provenance.json").read_text())
+    assert provenance == ci.identity(), "Native source/configuration identity mismatch"
+    recorded = set()
+    for line in (root / "SHA256SUMS").read_text().splitlines():
+        expected, name = line.split("  ", 1)
+        assert name not in recorded
+        recorded.add(name)
+        path = (root / name).resolve()
+        assert path.is_relative_to(root.resolve()) and path.is_file(), name
+        assert ci.digest(path) == expected, name
+    assert recorded == {p.relative_to(root).as_posix() for p in root.rglob("*")
+                        if p.is_file() and p != root / "SHA256SUMS"}
+    selected = []
+    for metadata in (root / "maven").rglob("maven-metadata.xml"):
+        model = ET.parse(metadata).getroot()
+        if model.findtext("groupId") != "org.mozilla.geckoview":
+            continue
+        for item in model.findall("./versioning/snapshotVersions/snapshotVersion"):
+            if item.findtext("extension") == "aar" and item.find("classifier") is None:
+                name = model.findtext("artifactId") + "-" + item.findtext("value") + ".aar"
+                assert Path(name).name == name
+                selected.append(metadata.parent / name)
+    assert len(selected) == 1, selected
+    assert selected[0].relative_to(root).as_posix() in recorded
+    with zipfile.ZipFile(selected[0]) as archive:
+        assert archive.testzip() is None
+        libraries = {n: archive.read(n) for n in archive.namelist()
+                     if n.startswith("jni/") and n.endswith(".so")}
+    assert libraries and all(n.startswith("jni/arm64-v8a/") for n in libraries)
+    return libraries, {"identity": provenance, "aar_sha256": ci.digest(selected[0]),
+                       "aar_name": selected[0].name}
+
+
+def overlay(stock, output, css, native_root=None):
     """Purpose: repack using stock ZIP metadata and a bounded explicit change set.
     Invocation: CLI below. Contract: fail on unknown resource layout, duplicate
-    entries, invalid ZIPs or a changed stock capability. Defaults are ordinary
-    prefs and remain overrideable through Feature Flags. Preserve the input.
+    entries, invalid ZIPs or an unapproved changed member. With --native-root,
+    replace exactly the stock ARM64 library set with the validated native donor.
+    Defaults remain overrideable through Feature Flags. Preserve all inputs.
     Verification: read back every output member before returning a receipt.
     """
     if output.exists():
@@ -50,10 +98,17 @@ def overlay(stock, output, css):
         "network.dns.disablePrefetchFromHTTPS": True,
         "network.early-hints.preconnect.max_connections": 0,
     }
+    replacements, native_receipt = native_inputs(native_root) if native_root else ({}, None)
+    if native_root:
+        prefs.update({"webgl.safari26.block-readpixels": False,
+                      "privacy.safari26.restrict-chrome-resources": True})
     expected_omni = {}
     with zipfile.ZipFile(stock) as source:
         assert source.testzip() is None
         assert len(source.namelist()) == len(set(source.namelist()))
+        stock_libraries = {n for n in source.namelist()
+                           if n.startswith("jni/arm64-v8a/") and n.endswith(".so")}
+        assert not replacements or set(replacements) == stock_libraries
         with zipfile.ZipFile(io.BytesIO(source.read("assets/omni.ja"))) as original:
             assert original.testzip() is None
             assert len(original.namelist()) == len(set(original.namelist()))
@@ -82,12 +137,15 @@ def overlay(stock, output, css):
         with zipfile.ZipFile(output, "x") as target:
             for info in source.infolist():
                 if info.filename not in dropped:
-                    target.writestr(copy.copy(info), new_omni.getvalue() if info.filename == "assets/omni.ja"
-                                    else source.read(info))
+                    data = (new_omni.getvalue() if info.filename == "assets/omni.ja"
+                            else replacements[info.filename] if info.filename in replacements
+                            else source.read(info))
+                    target.writestr(copy.copy(info), data)
         with zipfile.ZipFile(output) as target:
             assert target.testzip() is None
             assert set(target.namelist()) == set(source.namelist()) - set(dropped)
-            assert all(target.read(n) == source.read(n) for n in target.namelist()
+            assert all(target.read(n) == (replacements[n] if n in replacements else source.read(n))
+                       for n in target.namelist()
                        if n != "assets/omni.ja")
             native = {n: sha(target.read(n)) for n in target.namelist()
                       if n.startswith("jni/") and n.endswith(".so")}
@@ -98,6 +156,7 @@ def overlay(stock, output, css):
                "abi": "arm64-v8a", "changed_omni_entries": [caret, runtime, defaults],
                "omni_entries": len(expected_omni), "prefs": prefs,
                "native_sha256": native, "excluded_other_abi_entries": dropped,
+               "native_build": native_receipt,
                "caret_css_sha256": sha(css)}
     evidence = output.with_suffix(".overlay.json")
     with evidence.open("x") as stream:
@@ -112,5 +171,7 @@ if __name__ == "__main__":
     parser.add_argument("stock", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--caret-css", type=Path, required=True)
+    parser.add_argument("--native-root", type=Path,
+                        help="Validated complete ARM64 native publication; omit for stock native bytes")
     args = parser.parse_args()
-    overlay(args.stock, args.output, args.caret_css.read_bytes())
+    overlay(args.stock, args.output, args.caret_css.read_bytes(), args.native_root)

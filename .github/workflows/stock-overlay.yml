@@ -8,8 +8,18 @@ on:
     branches: [engine-parity-stock-arm64]
     paths: ['tools/stock-*.py', 'overlays/**', '.github/workflows/stock-overlay.yml']
   workflow_dispatch:
+    inputs:
+      native_run:
+        description: 'Completed selected ARM64 native producer run; blank keeps stock native bytes'
+        type: string
+        required: false
+      native_artifact:
+        description: 'Exact producer artifact name, required with native_run'
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 jobs:
   overlay:
     runs-on: ubuntu-24.04
@@ -28,9 +38,21 @@ jobs:
           for ext in aar pom module; do curl -fsSL "$base.$ext" -o "inputs/stock.$ext"; done
           echo '5ce783e36c790be586759716aa1813050b786710875a880bc2d3e0af4a18ee91  inputs/stock.aar' | sha256sum -c -
           python3 -m pip install pyelftools
+      - name: Fetch optional selected ARM64 native publication
+        if: github.event.inputs.native_run != '' && github.event.inputs.native_run != null
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN: ${{ github.event.inputs.native_run }}
+          NATIVE_ARTIFACT: ${{ github.event.inputs.native_artifact }}
+        run: |
+          [[ "$NATIVE_RUN" =~ ^[0-9]+$ ]]
+          test -n "$NATIVE_ARTIFACT"
+          gh run download "$NATIVE_RUN" -R IvanChanPing/safari26-gecko -n "$NATIVE_ARTIFACT" -D inputs/native
       - name: Overlay and compare every stock capability
         run: |
-          python3 tools/stock-overlay.py inputs/stock.aar output/candidate.aar --caret-css overlays/accessiblecaret.css > output/overlay.log
+          native=()
+          if test -d inputs/native; then native+=(--native-root inputs/native); fi
+          python3 tools/stock-overlay.py inputs/stock.aar output/candidate.aar --caret-css overlays/accessiblecaret.css "${native[@]}" > output/overlay.log
           python3 tools/aar-parity.py inputs/stock.aar output/candidate.aar --json output/parity.json | tee output/parity.md
           python3 tools/stock-publish.py output/candidate.aar inputs/stock.pom inputs/stock.module output/maven "162.0.stock-overlay-${GITHUB_SHA:0:12}"
           sha256sum output/candidate.aar > output/candidate.sha256
