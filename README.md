@@ -21,6 +21,13 @@ matching reversible defaults. No native donor or missing artifact falls back to
 stock silently. The resulting integrated AAR must pass the same parity check and
 the app's separate ARM64 A/B workflow before a switch can be considered.
 
+Native donor boolean compilation flags are compared with stock before resource
+replacement. Only official-build/branding identity differences are accepted;
+reporting support and Android's optional add-on-signing policy match stock.
+Collection/upload default off through ordinary reversible preferences, while the
+native diagnostic code remains available. API-key strings are excluded from this
+compatibility receipt. A stock JS file cannot conceal a compiled-out capability.
+
 Source: hg `9fa68de01c402c443a7c85fd9b4d5f6ca3405a07`, mapped by Mozilla Lando to
 Git `28eab01ab96ba4885f9f693a946bf027b7d15658` in `mozilla-firefox/firefox`.
 The mapping and exact checkout are checked before compilation.

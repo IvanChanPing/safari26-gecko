@@ -13,9 +13,12 @@ comparison plus tools/aar-parity.py; runtime acceptance belongs to the CI app jo
 import argparse
 import copy
 import hashlib
+import importlib.util
 import io
 import json
 from pathlib import Path
+import re
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -24,6 +27,21 @@ import ci
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def compiled_flags(data):
+    """Purpose: expose compiled capability differences before stock resource overlay.
+    Invocation: native donor and stock AppConstants reads below.
+    Contract: parse boolean defines only; keys, credentials and branding strings
+    never enter this receipt. Do not mask a disabled native feature with stock JS.
+    Verification: real stock/original-candidate flags parsed; positive native
+    acceptance waits for the selected-source CI publication.
+    """
+    text = re.sub(r"(?m)^[ \t]*//[^\n]*", "", data.decode())
+    flags = {name: value == "true" for name, value in
+             re.findall(r"\b([A-Z][A-Z_0-9]*)\s*:\s*(true|false)\s*[,}]", text)}
+    assert {"MOZ_TELEMETRY_REPORTING", "MOZ_REQUIRE_SIGNING"} <= flags.keys()
+    return flags
 
 
 def native_inputs(root):
@@ -64,9 +82,16 @@ def native_inputs(root):
         assert archive.testzip() is None
         libraries = {n: archive.read(n) for n in archive.namelist()
                      if n.startswith("jni/") and n.endswith(".so")}
+        # Reuse the established optimized-omni reader, including Info-ZIP handling.
+        spec = importlib.util.spec_from_file_location("aar_parity", Path(__file__).with_name("aar-parity.py"))
+        parity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parity)
+        with tempfile.TemporaryDirectory() as tmp:
+            omni = parity.omni_zip(archive, tmp, "native", {"arm64-v8a"})
+            flags = compiled_flags(omni.read("modules/AppConstants.sys.mjs"))
     assert libraries and all(n.startswith("jni/arm64-v8a/") for n in libraries)
     return libraries, {"identity": provenance, "aar_sha256": ci.digest(selected[0]),
-                       "aar_name": selected[0].name}
+                       "aar_name": selected[0].name, "compile_flags": flags}
 
 
 def overlay(stock, output, css, native_root=None):
@@ -97,6 +122,9 @@ def overlay(stock, output, css, native_root=None):
         "network.dns.disablePrefetch": True,
         "network.dns.disablePrefetchFromHTTPS": True,
         "network.early-hints.preconnect.max_connections": 0,
+        "toolkit.telemetry.enabled": False,
+        "datareporting.healthreport.uploadEnabled": False,
+        "datareporting.policy.dataSubmissionEnabled": False,
     }
     replacements, native_receipt = native_inputs(native_root) if native_root else ({}, None)
     if native_root:
@@ -114,6 +142,14 @@ def overlay(stock, output, css, native_root=None):
             assert len(original.namelist()) == len(set(original.namelist()))
             assert defaults not in original.namelist()
             assert original.read(runtime).decode().count(source_text) == 1
+            if native_receipt:
+                stock_flags = compiled_flags(original.read("modules/AppConstants.sys.mjs"))
+                donor_flags = native_receipt["compile_flags"]
+                assert stock_flags.keys() == donor_flags.keys()
+                differences = {k: [stock_flags[k], donor_flags[k]] for k in stock_flags
+                               if stock_flags[k] != donor_flags[k]}
+                assert differences.keys() <= {"MOZILLA_OFFICIAL", "MOZ_OFFICIAL_BRANDING"}, differences
+                native_receipt["compile_flag_differences"] = differences
             assert b"safari26-ios-handles" in css
             assert b"safari26-ios-handles" not in original.read(caret)
             new_omni = io.BytesIO()

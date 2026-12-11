@@ -5,7 +5,7 @@
 # task cnniTMCQStqQwraKgG5Ghw profdata.tar.xz, fetched and hash-checked by tools/ci.py prepare). The published
 # GeckoView AAR (task EQdaYAemSZq6PFXu24B5WA) had neither (-O2, no -flto, no profdata).
 # Invocation: MOZCONFIG is set by the build action; never source an automation mozconfig.
-# Contract: no artifact build, LTO, PGO, symbols, tests or Fenix/Focus selection.
+# Contract: native ARM64 with cross-LTO/PGO; no debug symbols, tests or app build.
 # Verification: mach configure and Gradle task discovery run in remote preflight.
 ac_add_options --enable-project=mobile/android
 ac_add_options --target=aarch64-linux-android
@@ -13,6 +13,13 @@ ac_add_options --disable-debug
 ac_add_options --enable-optimize
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-tests
+# Purpose: retain stock diagnostic and unsigned-add-on capabilities in native builds.
+# Invocation: configure; values mirror the stock feature state and Android's
+# common.override signing choice. Contract: reporting code is compiled, while
+# ordinary overlay prefs default collection/upload off; no consent is fabricated.
+# Verification: integrated donor AppConstants boolean comparison and CI prefs UI.
+export MOZ_TELEMETRY_REPORTING=1
+export MOZ_REQUIRE_SIGNING=
 # Purpose: share unchanged compiler outputs through the GHA sccache backend.
 # Invocation: configure; tools/ci.py installs this stable action-provided path.
 # Contract: optional cached results never replace retained build checkpoints.

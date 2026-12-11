@@ -7,3 +7,5 @@
 - 2026-12-11 20:03 Preserve stock Maven dependencies/capabilities and add relocated overlay capability; hash only native library members. Actual publication/app verifier and static AAR parity pass; remote runtime acceptance remains pending.
 
 - 2026-12-11 20:26 Preserve stock Java/resources and bind optional ARM64 native inputs to exact source/configuration/checksum identity and metadata. Stock-only parity and 12 pipeline tests pass; positive selected-native integration awaits publication.
+
+- 2026-12-11 21:10 Compile diagnostics and preserve optional signing, reject donor capability mismatches, default runtime reporting off. 49 real constants parsed, stock-overlay parity and 12 checks pass; native rebuild follows.
